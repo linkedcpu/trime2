@@ -218,6 +218,7 @@ dependencies {
     //}
     implementation("com.squareup.okhttp3:okhttp:4.9.1")
     implementation("com.google.code.gson:gson:2.8.6")
+    implementation("com.caverock:androidsvg:1.4")
     // Testing
     //testImplementation(libs.junit)
     //testImplementation(libs.kotest.runner.junit5)
