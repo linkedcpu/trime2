@@ -29,7 +29,7 @@ android {
         // 使用 findProperty 避免属性缺失时直接崩溃
         val keyPath = project.findProperty("signKeyFile") as? String
 
-        if (!keyPath.isNullOrBlank()) {
+        if (!keyPath.isNullOrBlank() && file(keyPath).exists()) {
             create("myCustomConfig") {
                 storeFile = file(keyPath) // 关键：必须用 file() 包裹路径
                 storePassword = project.findProperty("signKeyStorePwd") as? String
@@ -75,12 +75,12 @@ android {
                 "proguard-rules.pro",
             )
             // 2. 引用它
-            signingConfig = signingConfigs.getByName("myCustomConfig")
+            signingConfig = signingConfigs.findByName("myCustomConfig")?: signingConfigs.getByName("debug")
             resValue("string", "trime_app_name", "@string/app_name_release")
         }
         debug {
             // 2. 引用它
-            signingConfig = signingConfigs.getByName("myCustomConfig")
+            signingConfig = signingConfigs.getByName("debug")
             resValue("string", "trime_app_name", "@string/app_name_debug")
         }
         all {
