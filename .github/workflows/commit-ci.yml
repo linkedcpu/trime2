@@ -52,9 +52,9 @@ jobs:
           cache: 'gradle'                    # 自动缓存 Gradle 依赖与 wrapper，加速后续构建
 
       # ---------- 步骤 4：安装 Android SDK（修复 tools 报错的关键） ----------
-      # 注意：packages 使用 | 字面块标量，块内不能写行尾注释！
-      # 否则 # 会被当成包名传给 sdkmanager，导致 "Failed to find package '#'" 报错
-      # 下面列出的包含义（注释统一写在块外）：
+      # 注意：setup-android@v3 的 packages 只接受“单行、空格分隔”的包名字符串！
+      # 不能用 | 多行块（会把整段当成一个包名），也不能写行尾 # 注释（# 会被当包名）
+      # 各包含义：
       #   cmdline-tools;latest  新版命令行工具，替代已废弃的旧 tools 包
       #   platform-tools        adb 等基础平台工具
       #   platforms;android-34  Android 34 平台 SDK
@@ -62,11 +62,8 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3   # 官方 Android SDK 安装动作
         with:
-          packages: |
-            cmdline-tools;latest
-            platform-tools
-            platforms;android-34
-            build-tools;34.0.0
+          # 单行、空格分隔，不要换行、不要行尾注释
+          packages: cmdline-tools;latest platform-tools platforms;android-34 build-tools;34.0.0
 
       # ---------- 步骤 5：安装 CMake 与 NDK ----------
       - name: Install Android NDK
