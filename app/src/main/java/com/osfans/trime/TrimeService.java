@@ -103,6 +103,9 @@ public class TrimeService extends InputMethodService {
     // 成员变量 - 标志位
     private boolean mShowExtractedCandidatesView = false;
     private boolean keyUpNeeded;
+    // 只记录已被 Rime 消费的虚拟大写组合键，抬起时保持同一 keysym。
+    private int upperShortcutReleaseCode = -1;
+    private int upperShortcutReleaseValue;
     private boolean enterAsLineBreak;
     private String mActionLabel;
     private boolean mTempAsciiMode;
@@ -144,6 +147,7 @@ public class TrimeService extends InputMethodService {
     private final HashSet<Long> mConsumedHardwareKeys = new HashSet<>();
     private int orientation;
     private int uiMode;
+    private Configuration mLastConfiguration;
     private String mLastInputClass;
     private Globals globals;
     private Speech mSpeech;
@@ -164,7 +168,9 @@ public class TrimeService extends InputMethodService {
         super.onCreate();
         CandidatesManager.initStroke(this);
         sInstance = this;
-        ThemeManager.setTheme(Config.getTheme());
+        mLastConfiguration=new Configuration(getResources().getConfiguration());
+        orientation=mLastConfiguration.orientation;uiMode=mLastConfiguration.uiMode;
+        ThemeManager.loadTheme(Config.getTheme());
         mRootInputView = new RootInputView(this);
         mInputManager = (InputManager) getSystemService(INPUT_SERVICE);
         if (mInputManager != null) mInputManager.registerInputDeviceListener(mKeyboardDevices, mHandler);
@@ -290,6 +296,7 @@ public class TrimeService extends InputMethodService {
 
     @Override
     public void onWindowHidden() {
+        if(mRootInputView!=null)mRootInputView.hideMenu();
         mHardwareInput = false;
         boolean hadHardwareCandidates = mHardwareCandidatesShown;
         mHardwareCandidatesShown = false;
@@ -458,7 +465,12 @@ public class TrimeService extends InputMethodService {
     private void attachInputRoot(FrameLayout host, boolean candidatesOnly) {
         if (!isActive() || host == null || mRootInputView == null) return;
         mRootInputView.setCandidatesOnly(candidatesOnly);
-        if (mRootInputView.getParent() == host) return;
+        if (mRootInputView.getParent() == host) {
+            ViewGroup.LayoutParams lp=mRootInputView.getLayoutParams();
+            int height=candidatesOnly?getHeight():ViewGroup.LayoutParams.MATCH_PARENT;
+            if(lp.width!=ViewGroup.LayoutParams.MATCH_PARENT||lp.height!=height){lp.width=ViewGroup.LayoutParams.MATCH_PARENT;lp.height=height;mRootInputView.setLayoutParams(lp);}
+            return;
+        }
         ViewParent old = mRootInputView.getParent();
         if (old instanceof ViewGroup) ((ViewGroup) old).removeView(mRootInputView);
         // 原输入法使用全窗口绘制 Composition；候选模式也需要这块空间。
@@ -555,17 +567,24 @@ public class TrimeService extends InputMethodService {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         mPhysicalKeyboardKnown = false;
+        Configuration previous=mLastConfiguration;
+        boolean sizeChanged=previous==null||previous.screenWidthDp!=newConfig.screenWidthDp
+                ||previous.screenHeightDp!=newConfig.screenHeightDp||previous.densityDpi!=newConfig.densityDpi;
+        mLastConfiguration=new Configuration(newConfig);
         super.onConfigurationChanged(newConfig);
-        if (orientation != newConfig.orientation) {
+        boolean orientationChanged = orientation != newConfig.orientation;
+        boolean appearanceChanged = orientationChanged || uiMode != newConfig.uiMode;
+        if (orientationChanged) {
             // Clear composing text and candidates for orientation change.
             escape();
             orientation = newConfig.orientation;
-            mRootInputView.setTheme(Config.getTheme());
         }
-        if (uiMode != newConfig.uiMode) {
-            uiMode = newConfig.uiMode;
-            ThemeManager.setTheme(Config.getTheme());
-            mRootInputView.setTheme(Config.getTheme());
+        uiMode = newConfig.uiMode;
+        if (appearanceChanged||sizeChanged) reloadTheme();
+        updateInputHostSize(mSoftInputHost);
+        if(mRootInputView!=null){
+            if(mRootInputView.getParent()==mHardwareCandidatesHost)attachInputRoot(mHardwareCandidatesHost,true);
+            mRootInputView.requestLayout();mRootInputView.requestApplyInsets();
         }
         ThemeManager.callFunction("onConfigurationChanged", newConfig);
         updateInputViewShown();
@@ -587,11 +606,20 @@ public class TrimeService extends InputMethodService {
         super.setInputView(view);
         FrameLayout mInputFrame = getWindow().findViewById(android.R.id.inputArea);
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) view.getLayoutParams();
-        lp.height = getResources().getDisplayMetrics().heightPixels;
-        lp.width = getResources().getDisplayMetrics().widthPixels;
+        lp.height = getHeight();
+        lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
         lp.gravity = Gravity.BOTTOM;
         view.setLayoutParams(lp);
         mInputFrame.updateViewLayout(view, lp);
+    }
+
+    private void updateInputHostSize(View host){
+        if(host==null||host.getLayoutParams()==null)return;
+        ViewGroup.LayoutParams lp=host.getLayoutParams();
+        int height=getHeight();
+        if(lp.width!=ViewGroup.LayoutParams.MATCH_PARENT||lp.height!=height){
+            lp.width=ViewGroup.LayoutParams.MATCH_PARENT;lp.height=height;host.setLayoutParams(lp);
+        }
     }
 
     @Override
@@ -691,6 +719,7 @@ public class TrimeService extends InputMethodService {
 
     @Override
     public void onStartInput(EditorInfo attribute, boolean restarting) {
+        if(!restarting&&mRootInputView!=null)mRootInputView.hideMenu();
         mPhysicalKeyboardKnown = false;
         // Function.printStackTrace("onStartInput");
         //if (BuildConfig.DEBUG)
@@ -815,6 +844,11 @@ public class TrimeService extends InputMethodService {
 
     // 5. 事件处理逻辑 (Event & Key Handling)
     public void onEvent(Event event) {
+        // Virtual theme menu entries bypass Rime's configurable switcher hotkeys.
+        if(event.getCode()==KeyEvent.KEYCODE_MENU||event.getCode()==KeyEvent.KEYCODE_F4
+                ||event.getCode()==KeyEvent.KEYCODE_GRAVE&&event.getMask()==KeyEvent.META_CTRL_ON){
+            showMenu();return;
+        }
         if (BuildConfig.DEBUG) android.util.Log.w(TAG, "onEvent: " + event);
         if (BuildConfig.DEBUG) android.util.Log.w(TAG, "onEvent:1 " + event.getCode());
         if (BuildConfig.DEBUG) android.util.Log.w(TAG, "onEvent:2 " + event.getMask());
@@ -853,6 +887,7 @@ public class TrimeService extends InputMethodService {
                 case KeyEvent.KEYCODE_FUNCTION:
                     String cmd = event.getCommand();
                     String opt = event.getOption();
+                    if("menu".equals(cmd)){showMenu();return;}
                     if (cmd.equals("filter")) {
                         if (opt.equals("char"))
                             CandidatesManager.toggleFilterChar();
@@ -926,7 +961,7 @@ public class TrimeService extends InputMethodService {
                     showColorDialog();
                     break;
                 case KeyEvent.KEYCODE_MENU:
-                    new OptionsDialog(this).show(getToken());
+                    showMenu();
                     break;
                 default:
                     onKey(event.getCode(), event.getMask());
@@ -1086,6 +1121,9 @@ public class TrimeService extends InputMethodService {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if(isActive()&&keyCode==KeyEvent.KEYCODE_MENU){if(event.getRepeatCount()==0)showMenu();mConsumedHardwareKeys.add(hardwareKeyId(event));return true;}
+        if(isActive()&&mRootInputView!=null&&(keyCode==KeyEvent.KEYCODE_BACK||keyCode==KeyEvent.KEYCODE_ESCAPE)
+                &&mRootInputView.menuBack()){mConsumedHardwareKeys.add(hardwareKeyId(event));return true;}
         if (isActive()) observeHardwareKeyboard(event);
         if (!canHandleHardwareKey(keyCode)) return super.onKeyDown(keyCode, event);
         if (keyCode != KeyEvent.KEYCODE_BACK) {
@@ -1213,6 +1251,7 @@ public class TrimeService extends InputMethodService {
             // Native 通知可能来自工作线程。UI 只异步处理，不能在回调里等待 Rime。
             mHandler.post(() -> {
                 if (!isActive() || !mRime.isReady()) return;
+                mRootInputView.refreshMenu();
                 if ("ascii_mode".equals(data.getOption())) {
                     mRootInputView.setAsciiMode(data.isValue());
                     updateRimeOption();
@@ -1386,6 +1425,32 @@ public class TrimeService extends InputMethodService {
 
 
     // 7. 视图状态管理与更新 (View State Management)
+
+    public void reloadTheme() {
+        reloadTheme(false);
+    }
+
+    public void reloadTheme(boolean clearComposition) {
+        if (!isActive() || mRootInputView == null) return;
+        if (clearComposition && Rime.isComposing()) {
+            onKey(KeyEvent.KEYCODE_ESCAPE, 0);
+            mRime.clearComposition();
+        }
+        String theme = Config.getTheme();
+        ThemeManager.loadTheme(theme);
+        mRootInputView.setTheme(theme);
+    }
+
+    public void reloadStyle() {
+        if (!isActive() || mRootInputView == null) return;
+        if (Rime.isComposing()) {
+            onKey(KeyEvent.KEYCODE_ESCAPE, 0);
+            mRime.clearComposition();
+        }
+        String style = Config.getStyle();
+        ThemeManager.loadStyle(style);
+        mRootInputView.setStyle(style);
+    }
 
     public void setTheme(String theme) {
         if (!isActive()) return;
@@ -1613,7 +1678,7 @@ public class TrimeService extends InputMethodService {
 
     private boolean handleOption(int keyCode) {
         if (keyCode == KeyEvent.KEYCODE_MENU) {
-            new OptionsDialog(this).show(getToken());
+            showMenu();
             return true;
         }
         return false;
@@ -1630,6 +1695,7 @@ public class TrimeService extends InputMethodService {
 
     private boolean handleBack(int keyCode) {
         if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE) {
+            if(mRootInputView.menuBack())return true;
             Function.printStackTrace("back");
             requestHideSelf(0);
             return true;
@@ -1716,6 +1782,8 @@ public class TrimeService extends InputMethodService {
         new OptionsDialog(this).show(getToken());
     }
 
+    public void showMenu(){if(isActive()&&mRootInputView!=null)mRootInputView.showMenu(false);}
+
     public void showColorDialog() {
         new StyleDialog(this).show(getToken());
     }
@@ -1746,10 +1814,14 @@ public class TrimeService extends InputMethodService {
     }
 
     public int getWidth() {
+        return getWidth(getMaxWidth());
+    }
+
+    public int getWidth(int availableWidth) {
+        int width=Math.max(1,availableWidth);
         if (Config.isSmallMode() || Config.isFloatMode())
-            //if (Rime.getRimeOption("small_mode"))
-            return Math.max(Math.min(Config.getSmallModeWidth(), (getMaxWidth())), (int) (getMaxWidth() * 0.2));
-        return getMaxWidth();
+            return Math.max(Math.min(Config.getSmallModeWidth(width),width),Math.max(1,(int)(width*0.2)));
+        return width;
     }
 
     public int[] getLocationInWindow(View view) {

@@ -14,7 +14,7 @@ import android.graphics.Color;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
-import android.graphics.drawable.AnimationDrawable;
+import android.graphics.drawable.Animatable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -22,6 +22,7 @@ import android.graphics.drawable.TransitionDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.VibrationEffect;
+import android.text.Spanned;
 import android.text.TextUtils;
 import android.util.Log;
 import android.util.TypedValue;
@@ -199,6 +200,8 @@ public class KeyView extends FrameLayout implements View.OnClickListener {
         mPressed = pressed;
         super.setPressed(pressed);
         showMask(pressed);
+        if (keyRoot instanceof LiquidGlassFrameLayout)
+            ((LiquidGlassFrameLayout) keyRoot).setGlassPressed(pressed);
 
         if (changed) {
             if (direction == SWIPE_NONE)
@@ -257,19 +260,21 @@ public class KeyView extends FrameLayout implements View.OnClickListener {
                     .alpha(1.0f)
                     .scaleX(mMaskStyle.getScaleX())
                     .scaleY(mMaskStyle.getScaleY())
-                    .setDuration(100)
+                    .setDuration(mMaskStyle.getAnimationDuration("press_animation_duration",
+                            mKeyStyle.getAnimationDuration("press_animation_duration", 100)))
                     .setInterpolator(FAST_OUT_SLOW_IN)
                     .start();
-            // 如果遮罩背景是可播放的动画 (如 Frame Animation)
+            // GIF playback restarts for every press; static masks keep their existing behavior.
             Drawable bg = mMaskView.getBackground();
-            if (bg instanceof AnimationDrawable) {
-                ((AnimationDrawable) bg).start();
+            if (bg instanceof Animatable) {
+                ((Animatable) bg).start();
             }
         } else {
             // 抬起特效：淡出并隐藏
             mMaskView.animate()
                     .alpha(0f)
-                    .setDuration(150)
+                    .setDuration(mMaskStyle.getAnimationDuration("release_animation_duration",
+                            mKeyStyle.getAnimationDuration("release_animation_duration", 150)))
                     .withEndAction(new Runnable() {
                         @Override
                         public void run() {
@@ -277,8 +282,8 @@ public class KeyView extends FrameLayout implements View.OnClickListener {
                             mMaskView.setVisibility(GONE);
                             // 停止帧动画
                             Drawable bg = mMaskView.getBackground();
-                            if (bg instanceof AnimationDrawable) {
-                                ((AnimationDrawable) bg).stop();
+                            if (bg instanceof Animatable) {
+                                ((Animatable) bg).stop();
                             }
                         }
                     })
@@ -291,12 +296,19 @@ public class KeyView extends FrameLayout implements View.OnClickListener {
         mSelected = selected;
         mPressed = selected;
         super.setSelected(selected);
+        // 外层 KeyView 的选中状态需要显式同步到玻璃绘制层。
+        if (keyRoot instanceof LiquidGlassFrameLayout
+                && mKeyStyle.get("glass_highlight_only").optboolean(false)) {
+            keyRoot.setSelected(selected);
+        }
         applyStateAnimation(selected);
         if (!selected && transition != null)
             transition.resetTransition();
     }
 
     private void applyStateAnimation(boolean isPressed) {
+        int duration = mKeyStyle.getAnimationDuration(
+                isPressed ? "press_animation_duration" : "release_animation_duration", 50);
 
         // 1. 缩放与位移动画 (ViewPropertyAnimator 自动管理)
         float scaleX = isPressed ? mPressedStyle.getScaleX() : 1.0f;
@@ -311,7 +323,7 @@ public class KeyView extends FrameLayout implements View.OnClickListener {
                 .translationZ(translationZ)
                 .translationY(translationY)
                 .translationX(translationX)
-                .setDuration(50)
+                .setDuration(duration)
                 .setInterpolator(FAST_OUT_SLOW_IN)
                 .start();
 
@@ -319,9 +331,9 @@ public class KeyView extends FrameLayout implements View.OnClickListener {
         // 2. 背景过渡动画
         if (transition != null) {
             if (isPressed) {
-                transition.startTransition(50);
+                transition.startTransition(duration);
             } else {
-                transition.reverseTransition(50);
+                transition.reverseTransition(duration);
             }
         } else {
             Drawable bg = keyRoot.getBackground();
@@ -381,8 +393,9 @@ public class KeyView extends FrameLayout implements View.OnClickListener {
             keyPreview.setVisibility(GONE);
             return;
         }
+        KeyStyle previewStyle = mKeyStyle.getKeyStyle("preview", mKeyStyle);
         if (text != null) {
-            keyPreview.setText(text);
+            keyPreview.setText(text instanceof Spanned ? text : previewStyle.getSpan(text.toString()));
         } else {
             keyPreview.setVisibility(GONE);
             return;
@@ -420,14 +433,13 @@ public class KeyView extends FrameLayout implements View.OnClickListener {
             keyPreview.setTranslationZ(1);
             keyPreview.setVisibility(VISIBLE);
         }
-        KeyStyle previewStyle = mKeyStyle.getKeyStyle("preview", mKeyStyle);
         keyPreview.animate()
                 .scaleX(previewStyle.getScaleX())
                 .scaleY(previewStyle.getScaleY())
                 .translationZ(1)
                 .translationY(-previewStyle.getHeight(getHeight()) * previewStyle.getScaleY() * 1.01f)
                 .translationX(0)
-                .setDuration(100)
+                .setDuration(previewStyle.getAnimationDuration("animation_duration", 100))
                 .alpha(1.f)
                 .setInterpolator(FAST_OUT_SLOW_IN)
                 //.setListener(mAnimatorListener)
@@ -478,9 +490,11 @@ public class KeyView extends FrameLayout implements View.OnClickListener {
         if (mMaskView != null) {
             mMaskView.animate().cancel();
             Drawable bg = mMaskView.getBackground();
-            if (bg instanceof android.graphics.drawable.AnimationDrawable) {
-                ((android.graphics.drawable.AnimationDrawable) bg).stop();
+            if (bg instanceof Animatable) {
+                ((Animatable) bg).stop();
             }
+            mMaskView.setVisibility(GONE);
+            mMaskView.setAlpha(0f);
         }
         // 1. 停止并取消所有正在运行的属性动画，释放引用
         if (keyRoot != null) {
@@ -505,11 +519,21 @@ public class KeyView extends FrameLayout implements View.OnClickListener {
             setOnClickListener(null);
         if (mPressed)
             setPressed(false);
+        // setPressed(false) can start the release transition; do not leave it on a detached view.
+        if (mMaskView != null) {
+            mMaskView.animate().cancel();
+            Drawable bg = mMaskView.getBackground();
+            if (bg instanceof Animatable) ((Animatable) bg).stop();
+            mMaskView.setVisibility(GONE);
+            setTranslationZ(0);
+        }
         // 视图销毁时释放内存
         if (maskBitmap != null) {
             maskBitmap.recycle();
             maskBitmap = null;
         }
+        if (keyRoot instanceof LiquidGlassFrameLayout)
+            ((LiquidGlassFrameLayout) keyRoot).resetGlass();
         super.onDetachedFromWindow();
     }
 
@@ -728,7 +752,15 @@ public class KeyView extends FrameLayout implements View.OnClickListener {
         //    setScreenReaderFocusable(true); // API 28+
         //    setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         //}
-        keyRoot = new FrameLayout(getContext());
+        // 液体玻璃为可选样式，普通按键保持原布局及背景处理。
+        if (mKeyStyle.get("liquid_glass").optboolean(false)) {
+            LiquidGlassFrameLayout glass = new LiquidGlassFrameLayout(getContext());
+            glass.configure(mKeyStyle);
+            glass.setHighlightOnly(mKeyStyle.get("glass_highlight_only").optboolean(false));
+            keyRoot = glass;
+        } else {
+            keyRoot = new FrameLayout(getContext());
+        }
         keyRoot.setClipChildren(false);
         keyRoot.setClipToPadding(false);
 
@@ -750,7 +782,12 @@ public class KeyView extends FrameLayout implements View.OnClickListener {
         //    transition = null;
         //} else {
         Drawable[] layers = new Drawable[2];
-        layers[0] = mKeyStyle.getBackground();
+        // 高亮专用按钮的普通背景必须透明（含低版本降级层）。
+        boolean highlightOnly = keyRoot instanceof LiquidGlassFrameLayout
+                && mKeyStyle.get("glass_highlight_only").optboolean(false);
+        layers[0] = highlightOnly
+                ? new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
+                : mKeyStyle.getBackground();
         layers[1] = mPressedStyle.getBackground();
         if (layers[0] instanceof LuaBitmapDrawable) {
             if (layers[1] instanceof GradientDrawable) {
@@ -815,7 +852,14 @@ public class KeyView extends FrameLayout implements View.OnClickListener {
         addView(keyRoot, params);
         if (mKeyStyle.hasKey("preview")) {
             KeyStyle previewStyle = mKeyStyle.getKeyStyle("preview", mKeyStyle);
-            keyPreview = new TextView(getContext());
+            // 可选玻璃材质：仍然使用原有 TextView 的位置、尺寸及动画。
+            if (previewStyle.get("glass_preview").optboolean(false)) {
+                keyPreview = new LiquidGlassFrameLayout.GlassPreview(getContext(), previewStyle);
+                // 属性动画通常复用显示列表，折射必须随实际位移/缩放重新采样。
+                keyPreview.animate().setUpdateListener(animation -> keyPreview.invalidate());
+            } else {
+                keyPreview = new TextView(getContext());
+            }
             keyPreview.setIncludeFontPadding(true);
 
             // 关键修复 2：如果背景是自定义绘制的，强制设置轮廓提供者以产生阴影
@@ -843,7 +887,12 @@ public class KeyView extends FrameLayout implements View.OnClickListener {
             mMaskView.setClipToOutline(false); // 允许阴影溢出边界绘制
 
             // 1. 设置遮罩背景：可以是 ColorDrawable, GradientDrawable, LuaBitmapDrawable (GIF/视频), 或 AnimationDrawable
-            Drawable maskBg = mMaskStyle.getBackground(0);
+            Drawable maskBg = null;
+            String maskImage = mMaskStyle.get("background").type() == org.luaj.LuaValue.TSTRING
+                    ? mMaskStyle.getString("background") : "";
+            if (maskImage.toLowerCase(java.util.Locale.ROOT).endsWith(".gif"))
+                maskBg = GifMaskDrawable.load(Config.findStyleMedia(maskImage, "images"));
+            if (maskBg == null) maskBg = mMaskStyle.getBackground(0);
             if (maskBg != null) {
                 mMaskView.setBackground(maskBg);
             } else {
@@ -1132,8 +1181,24 @@ public class KeyView extends FrameLayout implements View.OnClickListener {
         keyRoot.setMinimumWidth(minWidth);
     }
 
+    /** 仅更新玻璃触点，不拦截原有触摸事件。 */
+    boolean hasLiquidGlass() {
+        return keyRoot instanceof LiquidGlassFrameLayout;
+    }
+
+    void updateGlassHotspot(float x, float y) {
+        if (keyRoot instanceof LiquidGlassFrameLayout) {
+            ((LiquidGlassFrameLayout) keyRoot).setGlassHotspot(
+                    x - keyRoot.getLeft(), y - keyRoot.getTop());
+        }
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN
+                || event.getActionMasked() == MotionEvent.ACTION_MOVE) {
+            updateGlassHotspot(event.getX(), event.getY());
+        }
 
         if (event.getAction() == MotionEvent.ACTION_DOWN) {
             if (mKeyStyle.isVibrationEnabled()) {

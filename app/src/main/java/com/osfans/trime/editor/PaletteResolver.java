@@ -15,7 +15,7 @@ final class PaletteResolver {
         Result(LuaValue value, LuaValue owner) { this.value=value; this.owner=owner; }
     }
     private static final Result MISSING = new Result(LuaValue.NIL,LuaValue.NIL);
-    private static final Set<String> KEY_STYLES=new HashSet<>(Arrays.asList("key","space","enter","enter2","functional","candidate","candidate.comment","composition","toolbar.key","toolbar.hide","composition.key","candidate.key","candidate.expanded.key","popup.key","symbol.key","symbol.text","clipboard.key","symbol.tab_bar","symbol.tool_bar","clipboard.tab_bar","clipboard.tool_bar","candidate.expanded.filter_bar","candidate.expanded.tool_bar"));
+    private static final Set<String> KEY_STYLES=new HashSet<>(Arrays.asList("key","space","enter","enter2","functional","candidate","candidate.comment","composition","toolbar.key","toolbar.hide","composition.key","candidate.key","candidate.expanded.key","popup.key","symbol.key","symbol.text","clipboard.key","clipboard.item","clipboard.phrase","candidate.expanded","candidate.expanded.comment","symbol.tab_bar","symbol.tool_bar","clipboard.tab_bar","clipboard.tool_bar","candidate.expanded.filter_bar","candidate.expanded.tool_bar","symbol.tool_bar.key","clipboard.tool_bar.key","candidate.expanded.tool_bar.key","candidate.expanded.filter_bar.key"));
     private static final Set<String> KEY_CHILDREN=new HashSet<>(Arrays.asList("pressed","hint","long_click","preview","mask","up","down","left","right"));
     private static final Set<String> DIRECTIONS=new HashSet<>(Arrays.asList("up","down","left","right"));
     private static final Set<String> PATH_IGNORED_ROOTS=new HashSet<>(Arrays.asList("_G","math","string","table","coroutine","bit32","package"));
@@ -28,7 +28,13 @@ final class PaletteResolver {
             case "symbol.text": case "clipboard.key": return "key";
             case "toolbar.hide": return "toolbar.key";
             case "popup": return "keyboard";
-            case "candidate.expanded": return "candidate";
+            case "candidate.expanded": case "candidate.glass_item": return "candidate";
+            case "candidate.expanded.glass_item": return "candidate.expanded";
+            case "candidate.expanded.comment": return "candidate.comment";
+            case "clipboard.phrase": return "clipboard.item";
+            case "symbol.tool_bar.key": return "symbol.key";
+            case "clipboard.tool_bar.key": return "clipboard.key";
+            case "candidate.expanded.tool_bar.key": case "candidate.expanded.filter_bar.key": return "candidate.expanded.key";
             case "symbol.tab_bar": case "symbol.tool_bar": case "clipboard.tab_bar": case "clipboard.tool_bar": return "candidate";
         }
         int i=p.lastIndexOf('.'); if(i<0)return null;
@@ -65,7 +71,14 @@ final class PaletteResolver {
         Set<LuaValue> seen=Collections.newSetFromMap(new IdentityHashMap<LuaValue,Boolean>());
         while(t.istable()&&seen.add(t)){if(!t.rawget(k).isnil())return t;LuaValue mt=t.getmetatable();if(mt==null||!mt.istable())break;t=mt.rawget(LuaValue.valueOf("__index"));}return LuaValue.NIL;
     }
-    Result resolve(String p) {int i=p.lastIndexOf('.');return lookup(i<0?"":p.substring(0,i),i<0?p:p.substring(i+1),0);}
+    Result resolve(String p) {
+        if(p.equals("menu")||p.startsWith("menu.")){
+            int i=p.lastIndexOf('.');LuaValue owner=i<0?root:rawPath(p.substring(0,i));
+            LuaValue key=PaletteProperties.luaKey(p.substring(i+1));
+            return new Result(com.osfans.trime.keyboard.MenuStyle.value(root,p),owner.istable()&&!owner.rawget(key).isnil()?owner:LuaValue.NIL);
+        }
+        int i=p.lastIndexOf('.');return lookup(i<0?"":p.substring(0,i),i<0?p:p.substring(i+1),0);
+    }
     // Nested padding/margins are independent Style tables, not per-edge merges.
     LuaValue value(String p) {return resolve(p).value;}
     boolean hasRaw(String style,String field) {
@@ -137,6 +150,6 @@ final class PaletteResolver {
     AliasIndex aliasIndex(){AliasIndex index=new AliasIndex(root);return index.dynamic?null:index;}
     private String join(List<String> paths){StringBuilder b=new StringBuilder();for(String p:paths){if(b.length()>0)b.append(" / ");b.append(p);}return b.toString();}
     String origin(String p) {Result r=resolve(p);return origin(p,r,paths(r.owner));}
-    String origin(String p,Result r,List<String> aliases) {if(r.value.isnil())return "未设置 · 建议值（非实际默认值）";int i=p.lastIndexOf('.');String parent=i<0?"":p.substring(0,i),field=i<0?p:p.substring(i+1);if(r.owner==rawPath(parent)){return aliases.size()>1?"共享引用 · "+join(aliases):"当前独立定义";}return aliases.isEmpty()?"继承 / 动态值":"继承自 "+aliases.get(0)+"."+field;}
+    String origin(String p,Result r,List<String> aliases) {if(p.startsWith("menu.")&&!r.value.isnil()&&r.owner.isnil())return "内置菜单默认值 / 继承值";if(r.value.isnil())return "未设置 · 建议值（非实际默认值）";int i=p.lastIndexOf('.');String parent=i<0?"":p.substring(0,i),field=i<0?p:p.substring(i+1);if(r.owner==rawPath(parent)){return aliases.size()>1?"共享引用 · "+join(aliases):"当前独立定义";}return aliases.isEmpty()?"继承 / 动态值":"继承自 "+aliases.get(0)+"."+field;}
     String sourcePath(String p) {Result r=resolve(p);List<String> aliases=paths(r.owner);int i=p.lastIndexOf('.');return aliases.isEmpty()?null:aliases.get(0)+"."+p.substring(i+1);}
 }

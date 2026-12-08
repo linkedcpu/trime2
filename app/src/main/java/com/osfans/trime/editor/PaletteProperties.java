@@ -2,6 +2,7 @@ package com.osfans.trime.editor;
 
 import org.luaj.LuaValue;
 import org.luaj.LuaTable;
+import com.osfans.trime.keyboard.MenuStyle;
 import java.util.*;
 
 /** Schema for optional runtime style properties, plus arbitrary existing Lua fields. */
@@ -30,36 +31,73 @@ final class PaletteProperties {
     private void feedback(String p){bool(p,"sound_enabled vibration_enabled",false);str(p,"sound_effect","");num(p,"vibration_effect.1.1",30);num(p,"vibration_effect.2.1",128);}
     private void transforms(String p){num(p,"translation_x translation_y translation_z",0);num(p,"scale_x scale_y",1);}
     private void hint(String p,boolean direction){textStyle(p,8);bool(p,"show",true);num(p,"offset_x offset_y",0);if(!direction)str(p,"gravity","center");num(p+".pressed","text_color",0xff000000L);}
+    private void glassMaterial(String p,boolean preview){
+        for(Map.Entry<String,GlassFields.Field> e:GlassFields.MATERIAL.entrySet()){
+            if(preview&&!GlassFields.previewMaterial(e.getKey()))continue;
+            double value=e.getValue().def;
+            if(preview){switch(e.getKey()){
+                case "glass_refraction":value=32;break;case "glass_bevel":value=14;break;case "glass_thickness":value=15;break;
+                case "glass_tint":value=.025;break;case "glass_highlight":value=.20;break;case "glass_inner_shadow":value=.045;break;
+                case "glass_softness":value=.10;break;
+            }}num(p,e.getKey(),value);
+        }
+    }
+    private void glassPerformance(String p){bool(p,"glass_dynamic",true);for(Map.Entry<String,GlassFields.Field> e:GlassFields.PERFORMANCE.entrySet())num(p,e.getKey(),e.getValue().def);}
     private void key(String p){
+        bool(p,"liquid_glass glass_highlight_only",false);glassMaterial(p,false);
         background(p);shadow(p);textStyle(p,18);str(p,"gravity","center");num(p,"offset_x offset_y",0);edges(p+".padding");edges(p+".margins");feedback(p);
+        num(p,"press_animation_duration release_animation_duration",50);
         num(p,"long_click_time",1000);num(p,"repeat_click_time",200);feedback(p+".long_click");
         String pressed=p+".pressed";background(pressed);num(pressed,"text_color",0xff000000L);num(pressed,"shadow_color",0);transforms(pressed);
-        String preview=p+".preview";background(preview);shadow(preview);num(preview,"text_color",0xff000000L);num(preview,"text_size",18);num(preview,"width height",48);num(preview,"scale_x scale_y",1);
+        String preview=p+".preview";background(preview);shadow(preview);num(preview,"text_color",0xff000000L);num(preview,"text_size",18);num(preview,"width height",48);num(preview,"scale_x scale_y",1);bool(preview,"glass_preview",false);glassMaterial(preview,true);num(preview,"animation_duration",100);
         String mask=pressed+".mask";background(mask);num(mask,"width height",48);bool(mask,"show",true);transforms(mask);
+        num(mask,"press_animation_duration",100);num(mask,"release_animation_duration",150);
         hint(p+".hint",false);hint(p+".long_click",false);for(String d:new String[]{"up","down","left","right"})hint(p+".hint."+d,true);
     }
     private PaletteProperties(List<LuaValue> defaults){
-        str("","name author version description","");num("","background",0xffddddddL);num("","height",288);
+        str("","name author version description","");num("","background",0xffddddddL);num("","height",288);bool("","shared_background",false);str("","shared_background_image","");
         box("keyboard");num("keyboard","height",240);str("keyboard","font","");
-        for(String p:new String[]{"key","space","enter","enter2","functional","popup.key","symbol.key","symbol.text","candidate.key","candidate.expanded.key","clipboard.key","clipboard.item","toolbar.key","toolbar.hide"})key(p);
+        for(String p:new String[]{"key","space","enter","enter2","functional","popup.key","symbol.key","symbol.text","candidate.key","candidate.expanded.key","clipboard.key","clipboard.item","clipboard.phrase","symbol.tool_bar.key","clipboard.tool_bar.key","candidate.expanded.tool_bar.key","candidate.expanded.filter_bar.key","toolbar.key","toolbar.hide"})key(p);
         num("popup.key","width",10);num("popup.key","height",15);
         num("composition.key","text_size",18);num("composition.key","text_color",0xff000000L);num("composition.key","background",0xffffffffL);
         box("popup");num("popup","column_count",5);
         background("candidate");shadow("candidate");textStyle("candidate",22);num("candidate","height",48);
         background("candidate.pressed");num("candidate.pressed","text_color",0xff000000L);textStyle("candidate.comment",12);num("candidate.comment.pressed","text_color",0xff000000L);
         background("candidate.expanded");background("toolbar");shadow("toolbar");
-        for(String p:new String[]{"symbol","clipboard"}){background(p);num(p,"indicator_color",0xff0055ffL);str(p+".tab_bar","gravity","top");num(p+".tab_bar","height",48);num(p+".tab_bar","indicator_color",0xff0055ffL);str(p+".tool_bar","gravity","right");num(p+".tool_bar","height",48);}
+        glassPerformance("keyboard");
+        for(String p:new String[]{"candidate","toolbar"}){bool(p,"liquid_glass",false);bool(p,"glass_panel_effect",true);glassMaterial(p,false);glassPerformance(p);}
+        for(String p:new String[]{"symbol","clipboard","candidate.expanded"}){bool(p,"glass_panel_styles",false);glassPerformance(p);}
+        textStyle("candidate.expanded",22);textStyle("candidate.expanded.comment",12);background("candidate.expanded.pressed");num("candidate.expanded.pressed","text_color",0xff000000L);bool("candidate.expanded","liquid_glass glass_items",false);bool("candidate.expanded","glass_highlight_only",true);num("candidate.expanded.glass_item","corner_radius",12);glassMaterial("candidate.expanded.glass_item",false);
+        for(String p:new String[]{"candidate.glass_item","candidate.expanded.glass_item"}){num(p,"press_animation_duration",120);num(p,"release_animation_duration",340);}
+        bool("candidate","glass_items glass_highlight_only",true);num("candidate.glass_item","corner_radius",12);glassMaterial("candidate.glass_item",false);
+        for(String p:new String[]{"symbol","clipboard"}){background(p);num(p,"indicator_color",0xff0055ffL);str(p+".tab_bar","gravity","top");num(p+".tab_bar","height",48);num(p+".tab_bar","indicator_color",0xff0055ffL);num(p+".tab_bar","background",0);num(p+".tab_bar","text_color",0xff000000L);num(p+".tab_bar.pressed","text_color",0xff000000L);str(p+".tool_bar","gravity","right");num(p+".tool_bar","height",48);}
         background("preedit");num("preedit","text_size",18);num("preedit","text_color",0xff000000L);
         // The window and text spans have separate fields; keep its existing documented layout settings.
         basic("composition");num("composition.pressed","text_color",0xff000000L);num("composition.pressed","background",0xffffffffL);
         num("composition.key.hint","text_size",12);num("composition.key.hint","text_color",0xff000000L);str("composition.key.hint","font","");num("composition.key.pressed.hint","text_color",0xff000000L);
         str("toolbar.hide","text","▽");str("candidate.key","text","▽");str("candidate.expanded.filter_bar","gravity","left");bool("candidate.expanded.filter_bar","show",true);str("candidate.expanded.tool_bar","gravity","right");bool("toolbar","schema_switches",false);str("preedit","inline","none");str("composition","position","fixed");str("composition","movable","false");num("composition","min_length sticky_lines min_height line_spacing spacing border round_corner",0);num("composition","max_length",5);num("composition","max_entries cloud_max_entries",-1);num("composition","min_width",10);num("composition","max_width",230);num("composition","max_height",400);num("composition","line_spacing_multiplier",1);bool("composition","all_phrases",false);bool("composition","use_cursor",true);
         for(LuaValue builtin:defaults)collectGlobals(builtin);
+        collect("menu",MenuStyle.defaults(new LuaTable()),new IdentityHashMap<LuaValue,Boolean>(),0);
+        glassPerformance("menu");
+        for(String part:new String[]{"key","entry","schema","switch","title"}){
+            String p="menu."+part;bool(p,"liquid_glass glass_highlight_only",false);glassMaterial(p,false);
+            num(p,"press_animation_duration",120);num(p,"release_animation_duration",340);
+        }
     }
     PaletteProperties(LuaValue model,List<LuaValue> defaults){this(model,catalog(defaults));}
     PaletteProperties(LuaValue model,Catalog catalog){
         fields.putAll(catalog.fields);
         collectGlobals(model);
+        collect("menu",MenuStyle.resolve(model),new IdentityHashMap<LuaValue,Boolean>(),0);
+        // 未设置时，液体玻璃按键的建议值应体现原有曲面动画时长。
+        PaletteResolver resolver = new PaletteResolver(model);
+        for (String path : new ArrayList<>(fields.keySet())) {
+            if (!path.endsWith(".press_animation_duration") && !path.endsWith(".release_animation_duration")) continue;
+            String owner = path.substring(0, path.lastIndexOf('.'));
+            if (resolver.value(path).isnil() && resolver.value(owner + ".liquid_glass").optboolean(false)) {
+                fields.put(path, LuaValue.valueOf(path.endsWith(".press_animation_duration") ? 120 : 340));
+            }
+        }
         // Dynamic properties can be added/removed by this edit. Order the final set once.
         Map<String,LuaValue> ordered=new LinkedHashMap<>();
         for(String p:PaletteOrder.sortedFields(fields.keySet()))ordered.put(p,fields.get(p));

@@ -18,6 +18,7 @@ import android.view.Surface;
 
 import com.androlua.AsyncTaskX;
 import com.osfans.trime.BuildConfig;
+import com.osfans.trime.theme.SvgBackgroundDrawable;
 
 import org.luaj.LuaValue;
 
@@ -42,13 +43,13 @@ public class LuaBitmapDrawable extends Drawable implements Runnable, LuaGcable, 
     private int mCurrentAnimationTime;
     private Movie mMovie;
     private LoadingDrawable mLoadingDrawable;
-    private Drawable mBitmapDrawable;
-    private NineBitmapDrawable mNineBitmapDrawable;
+    private volatile Drawable mBitmapDrawable;
+    private volatile NineBitmapDrawable mNineBitmapDrawable;
     private ColorFilter mColorFilter;
     private int mFillColor;
     private int mScaleType = FIT_XY;
     private GifDecoder mGifDecoder;
-    private GifDecoder mGifDecoder2;
+    private volatile GifDecoder mGifDecoder2;
     private Handler mHandler = new Handler(Looper.getMainLooper());
     private GifDecoder.GifFrame mGifFrame;
     private int mDelay;
@@ -126,6 +127,18 @@ public class LuaBitmapDrawable extends Drawable implements Runnable, LuaGcable, 
     }
 
     private void init(final String path) {
+        if (SvgBackgroundDrawable.isSvg(path)) {
+            try {
+                mBitmapDrawable = SvgBackgroundDrawable.load(new File(path));
+                mBitmapDrawable.setAlpha(mAlpha);
+                mBitmapDrawable.setColorFilter(mColorFilter);
+            } catch (IOException e) {
+                mLoadingDrawable.setState(-1);
+                Log.w("LuaBitmapDrawable", "无法加载 SVG 背景: " + path, e);
+            }
+            notifyGlassContentChanged();
+            return;
+        }
         // 判断是否为常见的视频后缀
         if (isVideoFile(path)) {
             initVideo(path);
@@ -146,7 +159,7 @@ public class LuaBitmapDrawable extends Drawable implements Runnable, LuaGcable, 
                         init2(path);
                     } else if (parseStatus && mGifDecoder2 == null && mGifDecoder.getFrameCount() > 1) {
                         mGifDecoder2 = mGifDecoder;
-                        invalidateSelf();
+                        notifyGlassContentChanged();
                     }
                 }
             });
@@ -258,7 +271,7 @@ public class LuaBitmapDrawable extends Drawable implements Runnable, LuaGcable, 
                 }
             }, 1000);
         }
-        invalidateSelf();
+        notifyGlassContentChanged();
     }
 
     public int getWidth() {
@@ -299,14 +312,56 @@ public class LuaBitmapDrawable extends Drawable implements Runnable, LuaGcable, 
         return super.getIntrinsicHeight();
     }
 
+    // 仅在 UI 线程读取，快照不推进播放时间，也不触发额外重绘。
+    private long glassFrameVersion;
+    // 解码线程发布真实资源时更新版本；静态图片也需要通知玻璃缓存。
+    private final java.util.concurrent.atomic.AtomicLong glassContentVersion =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    private void notifyGlassContentChanged() {
+        glassContentVersion.incrementAndGet();
+        // Drawable 的回调属于 UI 线程，不能只在解码线程请求刷新。
+        mHandler.post(this);
+    }
+
+    public long getGlassContentVersion() {
+        return glassContentVersion.get();
+    }
+
+    /** 加载占位图不是有效的玻璃背景；GIF 必须已有实际播放帧。 */
+    public boolean isGlassFrameReady() {
+        if (mGc || mIsVideo) return false;
+        if (mGifDecoder2 != null) return mGifFrame != null;
+        return mMovie != null || mBitmapDrawable != null || mNineBitmapDrawable != null;
+    }
+    private GifDecoder.GifFrame lastDrawnGif;
+    private int lastDrawnMovieTime = -1;
+
+    public boolean hasDynamicGlassFrames() {
+        return !mGc && !mIsVideo && (mGifDecoder2 != null || mMovie != null);
+    }
+
+    public long getGlassFrameVersion() {
+        return glassFrameVersion;
+    }
+
+    public void drawGlassFrame(Canvas canvas) {
+        drawInternal(canvas, true);
+    }
+
     @Override
     public void draw(Canvas canvas) {
+        drawInternal(canvas, false);
+    }
+
+    private void drawInternal(Canvas canvas, boolean snapshot) {
         canvas.drawColor(mFillColor);
         if (mColorFilter != null)
             setColorFilter(mColorFilter);
 
         // ====== 绘制视频背景 ======
         if (mIsVideo) {
+            if (snapshot) return; // 视频尚无可读取的 Canvas 帧。
             if (mIsVideoReady && mSurfaceTexture != null) {
                 synchronized (this) {
                     try {
@@ -323,16 +378,26 @@ public class LuaBitmapDrawable extends Drawable implements Runnable, LuaGcable, 
 
         // ====== 原有 GIF / Movie / Bitmap 逻辑 ======
         if (mGifDecoder2 != null) {
-            long now = System.currentTimeMillis();
-            if (mMovieStart == 0 || mGifFrame == null) {
-                mGifFrame = mGifDecoder2.next();
-                mDelay = mGifFrame.delay;
-                mMovieStart = now;
-            } else {
-                while (now - mMovieStart > mDelay) {
+            if (!snapshot) {
+                long now = android.os.SystemClock.uptimeMillis();
+                if (mMovieStart == 0 || mGifFrame == null) {
                     mGifFrame = mGifDecoder2.next();
-                    mDelay = mGifFrame.delay;
-                    mMovieStart += mDelay;
+                    mMovieStart = now;
+                    if (mGifFrame != null) mDelay = Math.max(10, mGifFrame.delay);
+                } else {
+                    // 键盘长时间隐藏后不在 UI 线程追赶大量历史帧。
+                    if (now - mMovieStart > 1000) mMovieStart = now;
+                    while (now - mMovieStart >= Math.max(10, mDelay)) {
+                        mMovieStart += Math.max(10, mDelay);
+                        GifDecoder.GifFrame next = mGifDecoder2.next();
+                        if (next == null) break;
+                        mGifFrame = next;
+                        mDelay = Math.max(10, mGifFrame.delay);
+                    }
+                }
+                if (lastDrawnGif != mGifFrame) {
+                    lastDrawnGif = mGifFrame;
+                    glassFrameVersion++;
                 }
             }
             if (mGifFrame != null) {
@@ -366,13 +431,18 @@ public class LuaBitmapDrawable extends Drawable implements Runnable, LuaGcable, 
                 bitmapDrawable.setBounds(new Rect(left, top, left + width, top + height));
                 bitmapDrawable.draw(canvas);
             }
-            invalidateSelf();
+            if (!snapshot) invalidateSelf();
         } else if (mMovie != null) {
-            long now = System.currentTimeMillis();
-            if (mMovieStart == 0)
-                mMovieStart = now;
-            mCurrentAnimationTime = (int) ((now - mMovieStart) % mDuration);
-            mMovie.setTime(mCurrentAnimationTime);
+            if (!snapshot) {
+                long now = android.os.SystemClock.uptimeMillis();
+                if (mMovieStart == 0) mMovieStart = now;
+                mCurrentAnimationTime = (int) ((now - mMovieStart) % Math.max(1, mDuration));
+                mMovie.setTime(mCurrentAnimationTime);
+                if (lastDrawnMovieTime != mCurrentAnimationTime) {
+                    lastDrawnMovieTime = mCurrentAnimationTime;
+                    glassFrameVersion++;
+                }
+            }
             Rect bound = getBounds();
             canvas.save();
             int width = mMovie.width();
@@ -403,7 +473,7 @@ public class LuaBitmapDrawable extends Drawable implements Runnable, LuaGcable, 
             }
             mMovie.draw(canvas, left, top, mPaint);
             canvas.restore();
-            invalidateSelf();
+            if (!snapshot) invalidateSelf();
 
         } else if (mBitmapDrawable != null) {
             Rect bound = getBounds();
@@ -439,7 +509,7 @@ public class LuaBitmapDrawable extends Drawable implements Runnable, LuaGcable, 
         } else if (mLoadingDrawable != null) {
             mLoadingDrawable.setBounds(getBounds());
             mLoadingDrawable.draw(canvas);
-            invalidateSelf();
+            if (!snapshot) invalidateSelf();
         }
     }
 
@@ -571,6 +641,8 @@ public class LuaBitmapDrawable extends Drawable implements Runnable, LuaGcable, 
         if (mNineBitmapDrawable != null)
             mNineBitmapDrawable.gc();
         mGifDecoder2 = null;
+        mGifFrame = null;
+        lastDrawnGif = null;
         mBitmapDrawable = null;
         mNineBitmapDrawable = null;
         mLoadingDrawable.setState(-1);

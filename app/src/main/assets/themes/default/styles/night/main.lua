@@ -228,7 +228,7 @@ toolbar.key.padding={
 preedit = {
     text_size = 18,
     text_color = 0xffdddddd,
-    background = 0xaa444444
+    background = 0xff444444
 }
 composition = {
     text_color = 0xffdddddd,
@@ -259,8 +259,8 @@ composition = {
     movable = "false", -- 是否可移动窗口，或仅移动一次 true|false|once
 
     pressed={
-        text_color = 0xffcccccc,
-        background = 0xcc666666
+        text_color = 0xffffffff,
+        background = 0xff555555
     },
     window = {
         -- 悬浮窗口组件
@@ -289,3 +289,30 @@ composition = {
 --总高度
 height = keyboard.height + candidate.height
 
+-- 原生菜单。方案切换和方案开关固定显示；keys 仅配置自定义功能按钮。
+menu = {
+    background = keyboard.background or background,
+    column_count = 4,
+    spacing = 4,
+    padding = 6,
+    item_height = 48,
+    icon_size = 24,
+    show_labels = true,
+    key = {
+        background = key.background,
+        text_color = key.text_color,
+        text_size = 12,
+        corner_radius = 6,
+        pressed = { background = key.pressed.background, text_color = key.pressed.text_color },
+    },
+    keys = {
+        { label = "剪贴板", send = "Eisu_toggle", select = "clipboard" },
+        { label = "常用语", send = "Eisu_toggle", select = "phrase" },
+        { label = "符号", send = "Eisu_toggle", select = "symbols" },
+        { label = "单手", send = "Mode_switch", toggle = "small_mode" },
+        { label = "悬浮", send = "Mode_switch", toggle = "float_mode" },
+        { label = "脚本", send = "SETTINGS", option = "scripts" },
+        { label = "工具", send = "SETTINGS", option = "tools" },
+        { label = "设置", send = "SETTINGS" },
+    },
+}

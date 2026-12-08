@@ -54,6 +54,8 @@ public class ThemeManager {
     private static Globals mGlobals;
     private static LuaTable mColor;
     private static Style mStyle;
+    private static String mThemeName;
+    private static String mDefaultStyleName = "light";
     private static Vibrator vibrator;
     private static SoundPool mSoundPool;
     private static InlineModeType mInlineModeType = null;
@@ -138,9 +140,16 @@ public class ThemeManager {
     };
 
     public static void setTheme(String name) {
-        mStyle = null;
-        clearSound();
         Config.setTheme(name);
+        loadTheme(name);
+    }
+
+    /** Reloading inherited settings must never turn them into explicit overrides. */
+    public static void loadTheme(String name) {
+        mStyle = null;
+        mThemeName = name;
+        mDefaultStyleName = "light";
+        clearSound();
         mGlobals = JsePlatform.standardGlobals();
         mGlobals.finder = mResourceFinder;
         try {
@@ -149,7 +158,8 @@ public class ThemeManager {
             LuaValue func = mGlobals.loadfilex(base.isFile() ? base.getAbsolutePath() : "main.lua");
             if (func.isfunction()) {
                 func.call();
-                try { LuaPatchManager.applyFile(mGlobals, mGlobals, base); }
+                try { LuaPatchManager.applyFile(mGlobals, mGlobals, base,
+                        () -> sendMsg(LuaPatchManager.updateMessage("主题"))); }
                 catch (Exception e) { sendMsg("主题补丁: " + e); }
             } else {
                 sendMsg("setTheme " + func.tojstring());
@@ -160,8 +170,9 @@ public class ThemeManager {
         } catch (Exception e) {
             sendMsg("setTheme " + e.toString());
         }
-        String styleName = Function.loadString(LuaApplication.getInstance(), Config.getStyleKey(name), mGlobals.get("style").optjstring("light"));
-        setStyle(styleName);
+        mDefaultStyleName = mGlobals.get("style").optjstring("light");
+        String styleName = Config.getStyle(name, Config.getKeyboardState(), mDefaultStyleName);
+        loadStyle(styleName);
         Key.presetKeys = getPresetKeys();
         loadAiClient();
         loadAsrClient();
@@ -177,11 +188,19 @@ public class ThemeManager {
             trime.sendMsg(s);
     }
 
+    public static String getDefaultStyle(String theme) {
+        return theme.equals(mThemeName) ? mDefaultStyleName : "light";
+    }
+
     public static void setStyle(String name) {
+        Config.setStyle(name);
+        loadStyle(name);
+    }
+
+    public static void loadStyle(String name) {
         mStyle = null;
         mInlineModeType = null;
         clearSound();
-        Config.setStyle(name);
         mColor = new LuaTable(mGlobals);
         LuaTable mt = new LuaTable(mGlobals);
         mt.set("__index", mGlobals);
@@ -193,7 +212,8 @@ public class ThemeManager {
             LuaValue func = mGlobals.loadfilex(base.isFile() ? base.getAbsolutePath() : path, mColor);
             if (func.isfunction()) {
                 func.call();
-                try { LuaPatchManager.applyFile(mGlobals, mColor, base); }
+                try { LuaPatchManager.applyFile(mGlobals, mColor, base,
+                        () -> sendMsg(LuaPatchManager.updateMessage("样式"))); }
                 catch (Exception e) { sendMsg("配色补丁: " + e); }
                 return;
             } else {
