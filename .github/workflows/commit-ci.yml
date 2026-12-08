@@ -52,16 +52,21 @@ jobs:
           cache: 'gradle'                    # 自动缓存 Gradle 依赖与 wrapper，加速后续构建
 
       # ---------- 步骤 4：安装 Android SDK（修复 tools 报错的关键） ----------
+      # 注意：packages 使用 | 字面块标量，块内不能写行尾注释！
+      # 否则 # 会被当成包名传给 sdkmanager，导致 "Failed to find package '#'" 报错
+      # 下面列出的包含义（注释统一写在块外）：
+      #   cmdline-tools;latest  新版命令行工具，替代已废弃的旧 tools 包
+      #   platform-tools        adb 等基础平台工具
+      #   platforms;android-34  Android 34 平台 SDK
+      #   build-tools;34.0.0    构建工具 34.0.0 版本
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3   # 官方 Android SDK 安装动作
         with:
-          # 显式指定要安装的 SDK 包，覆盖动作内部的默认（legacy）行为
-          # 从而绕开已废弃的旧 "tools" 包，彻底解决 "Failed to find package 'tools'" 报错
           packages: |
-            cmdline-tools;latest             # 新版命令行工具，替代已废弃的旧 tools 包
-            platform-tools                   # adb 等基础平台工具
-            platforms;android-34             # Android 34 平台 SDK
-            build-tools;34.0.0               # 构建工具 34.0.0 版本
+            cmdline-tools;latest
+            platform-tools
+            platforms;android-34
+            build-tools;34.0.0
 
       # ---------- 步骤 5：安装 CMake 与 NDK ----------
       - name: Install Android NDK
@@ -134,7 +139,9 @@ jobs:
           path: app/build/intermediates/merged_native_libs/debug/mergeDebugNativeLibs/out/lib/*   # 上传所有架构的 so 库
           retention-days: 90
 
-# ===== 相对原版的两处核心修改 =====
+# ===== 相对原版的核心修改 =====
 # 1. 删除 strategy.matrix 多系统矩阵，runs-on 固定为 ubuntu-24.04，只启动 1 台虚拟机
-# 2. Setup Android SDK 增加 with.packages，显式安装新版 SDK 组件，废弃旧 tools 包，解决报错
-# 附带：所有 ${{ matrix.os }} 已替换为 ${{ runner.os }}，适配单系统运行
+# 2. Setup Android SDK 增加 with.packages，用 cmdline-tools;latest 替代废弃的 tools 包，解决报错
+# 3. 【重要】packages 的 | 块标量内不能写行尾 # 注释，否则 # 会被当包名 -> "Failed to find package '#'"
+#    注释已全部移到 packages 块上方
+# 4. 所有 ${{ matrix.os }} 已替换为 ${{ runner.os }}，适配单系统运行
