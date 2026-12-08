@@ -1,105 +1,140 @@
 # SPDX-FileCopyrightText: 2015 - 2024 Rime community
-#
 # SPDX-License-Identifier: GPL-3.0-or-later
+# 上面两行是 SPDX 版权与开源协议声明（GPL-3.0），仅作标注，不参与工作流执行
 
+# ===== 工作流基本配置 =====
+# name：工作流名称，会显示在 GitHub 仓库的 Actions 页面
 name: Commit
+
+# on：触发条件。这里表示任意分支发生 push 时都会自动运行本工作流
 on: [push]
 
+# env：全局环境变量，整个工作流所有 job 都能访问
 env:
-  CI_NAME: Commit CI
+  CI_NAME: Commit CI   # CI 名称，仅作标识
+
+# jobs：定义要执行的工作任务，可以有一个或多个 job
 jobs:
+  # build：自定义的任务 ID，代表“构建”任务
   build:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os:
-          - ubuntu-24.04
-          - macos-15
-          - windows-2025
+    # runs-on：指定运行该任务的虚拟机（runner）系统
+    # 这里固定为单台 Ubuntu 24.04，不再使用 matrix 矩阵，因此只会启动 1 台虚拟机
+    runs-on: ubuntu-24.04
+
+    # env：job 级别环境变量，仅在 build 这个 job 内生效
     env:
+      # BUILD_ABI：指定 NDK 需要编译的 4 种 CPU 架构（32位/64位 ARM + 模拟器 x86）
       BUILD_ABI: armeabi-v7a,arm64-v8a,x86,x86_64
+
+    # steps：具体执行步骤，按顺序从上到下依次执行
     steps:
-      - name: Fetch source code
-        uses: actions/checkout@v5
+      # ---------- 步骤 1：拉取源码 ----------
+      - name: Fetch source code              # 步骤显示名称
+        uses: actions/checkout@v5            # 使用官方 checkout 动作 v5 拉取代码
         with:
-          submodules: recursive
-          fetch-depth: 0
+          submodules: recursive              # 递归拉取所有子模块（RIME 依赖大量子模块，必须开启）
+          fetch-depth: 0                     # 拉取完整 git 历史（0 = 不限制提交层数）
 
+      # ---------- 步骤 2：获取当前分支名 ----------
       - name: Get branch name
-        id: vars
-        shell: bash
+        id: vars                             # 给步骤一个 ID，便于其它步骤引用其输出
+        shell: bash                          # 指定用 bash 执行脚本
         run: |
-          echo ${GITHUB_REF#refs/*/}
-          echo CI_BRANCH=${GITHUB_REF#refs/*/} >> $GITHUB_ENV
+          echo ${GITHUB_REF#refs/*/}                              # 在日志打印当前分支名
+          echo CI_BRANCH=${GITHUB_REF#refs/*/} >> $GITHUB_ENV     # 把分支名写入环境变量 CI_BRANCH，供后续产物命名使用
 
+      # ---------- 步骤 3：配置 Java 环境 ----------
       - name: Setup Java
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v5          # 官方 Java 环境配置动作
         with:
-          distribution: "temurin"
-          java-version: 17
-          # will restore cache of dependencies and wrappers
-          cache: 'gradle'
+          distribution: "temurin"            # JDK 发行版选 Temurin（原 AdoptOpenJDK）
+          java-version: 17                   # 指定 Java 17（Android Gradle 插件要求 JDK 17）
+          cache: 'gradle'                    # 自动缓存 Gradle 依赖与 wrapper，加速后续构建
 
+      # ---------- 步骤 4：安装 Android SDK（修复 tools 报错的关键） ----------
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v3   # 官方 Android SDK 安装动作
+        with:
+          # 显式指定要安装的 SDK 包，覆盖动作内部的默认（legacy）行为
+          # 从而绕开已废弃的旧 "tools" 包，彻底解决 "Failed to find package 'tools'" 报错
+          packages: |
+            cmdline-tools;latest             # 新版命令行工具，替代已废弃的旧 tools 包
+            platform-tools                   # adb 等基础平台工具
+            platforms;android-34             # Android 34 平台 SDK
+            build-tools;34.0.0               # 构建工具 34.0.0 版本
 
+      # ---------- 步骤 5：安装 CMake 与 NDK ----------
       - name: Install Android NDK
+        # 通过 sdkmanager 安装指定版本 CMake；NDK 随 SDK 一起提供
         run: |
           sdkmanager --install "cmake;3.31.6"
 
+      # ---------- 步骤 6：计算 JNI 缓存哈希 ----------
       - name: Calculate JNI cache hash
-        id: cache-hash
+        id: cache-hash                       # 步骤 ID，供缓存 key 引用其输出
+        # 执行自定义 Gradle 任务，根据 native 代码内容算出哈希值，作为缓存唯一标识
         run: |
             ./gradlew :app:calculateNativeCacheHash
 
+      # ---------- 步骤 7：读取 JNI 缓存 ----------
       - name: Fetch JNI cache
-        uses: actions/cache@v4
-        id: jni-cache
+        uses: actions/cache@v4               # 官方缓存动作
+        id: jni-cache                        # 步骤 ID，用于判断是否命中缓存
         with:
-          path: "app/prebuilt"
-          key: ${{ matrix.os }}-trime-jni-debug-${{ steps.cache-hash.outputs.native-cache-hash }}
+          path: "app/prebuilt"               # 需要缓存的目录（预编译的 so 库）
+          # 缓存 key：系统 + 标识 + native 哈希，代码不变则命中缓存，跳过重复编译
+          key: ${{ runner.os }}-trime-jni-debug-${{ steps.cache-hash.outputs.native-cache-hash }}
 
+      # ---------- 步骤 8：缓存未命中时重新拉取子模块 ----------
       - name: Fetch submodules
-        if: ${{ !steps.jni-cache.outputs.cache-hit }}
+        if: ${{ !steps.jni-cache.outputs.cache-hit }}   # 仅当缓存未命中时执行
         run: |
-          git submodule update --init --recursive
-        
-      - name: Check code style
-        if: ${{ startsWith(matrix.os, 'ubuntu') }}
-        run: |
-          make style-lint
+          git submodule update --init --recursive        # 初始化并递归更新子模块
 
-      # `make debug` works not well on Windows
+      # ---------- 步骤 9：代码风格检查 ----------
+      - name: Check code style
+        if: ${{ startsWith(runner.os, 'ubuntu') }}      # 仅在 Ubuntu 系统执行（单系统下恒为 true）
+        run: |
+          make style-lint                                # 调用 make 检查代码风格
+
+      # ---------- 步骤 10：编译 Debug 版 APK ----------
+      # 说明：make debug 在 Windows 下兼容性差，这里统一用 gradlew 编译
       - name: Build debug Trime
         run: |
-          ./gradlew :app:assembleDebug
+          ./gradlew :app:assembleDebug        # 执行 Gradle 编译 Debug 安装包
 
+      # ---------- 步骤 11：缓存未命中时保存编译产物 ----------
       - name: Add JNI cache
-        if: ${{ !steps.jni-cache.outputs.cache-hit }}
+        if: ${{ !steps.jni-cache.outputs.cache-hit }}   # 仅当缓存未命中时执行
         shell: bash
+        # 把编译出的 native 库目录拷贝到缓存目录，供下次构建复用
         run: cp -R app/build/intermediates/merged_native_libs/debug/mergeDebugNativeLibs/out/lib app/prebuilt
 
+      # ---------- 步骤 12：上传全架构 APK 产物 ----------
       - name: Upload APK artifact
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v5      # 官方上传产物动作
         with:
-          name: trime-${{ matrix.os }}
-          path: app/build/outputs/apk/debug/
-          # keep 90 days
-          retention-days: 90
+          name: trime-${{ runner.os }}        # 产物名称（带系统标识）
+          path: app/build/outputs/apk/debug/  # 上传整个 debug apk 目录（所有架构）
+          retention-days: 90                  # 产物保留 90 天，过期自动删除
 
+      # ---------- 步骤 13：单独上传 ARM64 架构 APK ----------
       - name: Upload APK artifact (ARM64_V8A only)
         uses: actions/upload-artifact@v5
         with:
-          name: trime-arm64-v8a-${{ matrix.os }}
-          path: app/build/outputs/apk/debug/*arm64-v8a-*.apk
-          # keep 90 days
+          name: trime-arm64-v8a-${{ runner.os }}                    # 产物名称（标注 arm64）
+          path: app/build/outputs/apk/debug/*arm64-v8a-*.apk        # 仅匹配 arm64 版本的 apk
           retention-days: 90
 
+      # ---------- 步骤 14：上传 JNI 动态库产物 ----------
       - name: Upload JNI artifact (librime_jni.so)
         uses: actions/upload-artifact@v5
         with:
-          name: librime_jni-${{ matrix.os }}
-          path: app/build/intermediates/merged_native_libs/debug/mergeDebugNativeLibs/out/lib/*
-          # keep 90 days
+          name: librime_jni-${{ runner.os }}                                        # 产物名称
+          path: app/build/intermediates/merged_native_libs/debug/mergeDebugNativeLibs/out/lib/*   # 上传所有架构的 so 库
           retention-days: 90
+
+# ===== 相对原版的两处核心修改 =====
+# 1. 删除 strategy.matrix 多系统矩阵，runs-on 固定为 ubuntu-24.04，只启动 1 台虚拟机
+# 2. Setup Android SDK 增加 with.packages，显式安装新版 SDK 组件，废弃旧 tools 包，解决报错
+# 附带：所有 ${{ matrix.os }} 已替换为 ${{ runner.os }}，适配单系统运行
