@@ -17,6 +17,7 @@ import android.util.Log;
 import android.view.Gravity;
 
 import com.androlua.LuaBitmapDrawable;
+import com.androlua.LuaApplication;
 import com.osfans.trime.Config;
 import com.osfans.trime.util.Function;
 
@@ -26,6 +27,7 @@ import org.luaj.LuaValue;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.Map;
 
 public class Style {
@@ -50,9 +52,29 @@ public class Style {
     }
 
     public void setStyle(Style t) {
+        if (t == null || wouldCreateInheritanceCycle(t.getTable()))
+            return;
         LuaTable mt = new LuaTable();
         mt.set("__index", t.getTable());
         mTable.setmetatable(mt);
+    }
+
+    /** Reject a parent table that already inherits from this table, directly or indirectly. */
+    private boolean wouldCreateInheritanceCycle(LuaValue parent) {
+        IdentityHashMap<LuaValue, Boolean> visited = new IdentityHashMap<>();
+        LuaValue current = parent;
+        while (current != null && current.istable()) {
+            if (current == mTable || visited.put(current, Boolean.TRUE) != null)
+                return true;
+            LuaValue metatable = current.getmetatable();
+            if (metatable == null || !metatable.istable())
+                return false;
+            LuaValue index = metatable.rawget("__index");
+            if (!index.istable())
+                return false;
+            current = index;
+        }
+        return false;
     }
 
     public LuaValue getTable() {
@@ -69,9 +91,10 @@ public class Style {
 
     public Drawable getDrawable(String key) {
         LuaValue v = mTable.get(key);
-        // 预先计算好通用的圆角
-        float radiusPx = dp2px((float) mTable.get("corner_radius").optdouble(0f));
-        if (v.isint()) {
+        float radiusPx = getCornerRadius(0f);
+        // ARGB literals such as 0xffeeeeee are positive 32-bit colors stored
+        // in Lua's 64-bit integer type. Check integrality, not Java int range.
+        if (v.islong()) {
             return createGradientDrawable(v.toint(),radiusPx,dp2px((float) mTable.get("stroke_width").optdouble(0)), mTable.get("stroke_color").optint(0));
         } else if (v.isstring()) {
             File file = Config.findStyleMedia(v.tojstring(), "images");
@@ -82,9 +105,8 @@ public class Style {
 
     public Drawable getDrawable(String key, int def) {
         LuaValue v = mTable.get(key);
-        // 预先计算好通用的圆角
-        float radiusPx = dp2px((float) mTable.get("corner_radius").optdouble(0f));
-        if (v.isint()) {
+        float radiusPx = getCornerRadius(0f);
+        if (v.islong()) {
             return createGradientDrawable(v.toint(),radiusPx,dp2px((float) mTable.get("stroke_width").optdouble(0)), mTable.get("stroke_color").optint(0));
         } else if (v.isstring()) {
             File file = Config.findStyleMedia(v.tojstring(), "images");
@@ -93,8 +115,46 @@ public class Style {
         GradientDrawable drawable = new GradientDrawable();
         drawable.setShape(GradientDrawable.RECTANGLE);
         drawable.setColor(v.optint(def));
-        drawable.setCornerRadius(radiusPx);
+        applyCornerRadii(drawable, radiusPx);
         return drawable;
+    }
+
+    private float getCornerRadius(float defaultRadiusDp) {
+        return dp2px((float) mTable.get("corner_radius").optdouble(
+                mTable.get("round_corner").optdouble(defaultRadiusDp)));
+    }
+
+    /** Resolved container geometry, in pixels; advanced radii override the scalar. */
+    public float[] getCornerRadii(float defaultRadiusDp) {
+        float density = LuaApplication.getInstance().getResources().getDisplayMetrics().density;
+        float[] radii = readCornerRadii(mTable.get("corner_radii"), density);
+        if (radii != null) return radii;
+        float radius = getCornerRadius(defaultRadiusDp);
+        if (Float.isNaN(radius) || Float.isInfinite(radius) || radius < 0) radius = 0;
+        radii = new float[8];
+        java.util.Arrays.fill(radii, radius);
+        return radii;
+    }
+
+    /** Read Android GradientDrawable's eight-value order: TL, TR, BR, BL (X/Y pairs), in dp. */
+    public static float[] readCornerRadii(LuaValue value, float density) {
+        if (!value.istable() || value.length() < 8) return null;
+        float[] radii = new float[8];
+        for (int i = 0; i < radii.length; i++) {
+            LuaValue radius = value.get(i + 1);
+            if (!radius.isnumber()) return null;
+            double dp = radius.todouble();
+            if (Double.isNaN(dp) || Double.isInfinite(dp) || dp < 0) return null;
+            radii[i] = (float) (dp * density);
+        }
+        return radii;
+    }
+
+    private void applyCornerRadii(GradientDrawable drawable, float radiusPx) {
+        float density = LuaApplication.getInstance().getResources().getDisplayMetrics().density;
+        float[] radii = readCornerRadii(mTable.get("corner_radii"), density);
+        if (radii == null) drawable.setCornerRadius(radiusPx);
+        else drawable.setCornerRadii(radii);
     }
 
     // 提取公共方法
@@ -102,7 +162,7 @@ public class Style {
         GradientDrawable drawable = new GradientDrawable();
         drawable.setShape(GradientDrawable.RECTANGLE);
         drawable.setColor(color);
-        drawable.setCornerRadius(radius);
+        applyCornerRadii(drawable, radius);
 
         // 添加边框逻辑
         if (strokeWidth > 0) {
@@ -138,6 +198,11 @@ public class Style {
                 return def;
             style = new Style(v, def);
             mStyleCache.put(key, style);
+        } else if (def != null) {
+            // A direct lookup may have cached this child before a caller asks
+            // for it with an explicit fallback. Keep the cache, but attach the
+            // requested parent so sparse component styles inherit consistently.
+            style.setStyle(def);
         }
         return style;
     }
@@ -173,6 +238,10 @@ public class Style {
                 return def;
             style = new KeyStyle(v, def);
             mKeyStyleCache.put(key, style);
+        } else if (def != null) {
+            // See getStyle(key, def): an earlier uncoupled lookup must not
+            // suppress inheritance requested by a later component lookup.
+            style.setStyle(def);
         }
         return style;
     }

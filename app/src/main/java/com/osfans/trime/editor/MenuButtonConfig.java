@@ -10,8 +10,21 @@ final class MenuButtonConfig {
     static final String DEFAULT_ICON="@default";
     static final class Item {
         final String label,icon,kind,payload,catalogId;
+        final int sourceIndex;
         final String configuredLabel,configuredIcon;final boolean defaultIcon,stateToggle;
-        Item(String label,String icon,String kind,String payload,String catalogId,String configuredLabel,String configuredIcon,boolean defaultIcon,boolean stateToggle){this.label=label;this.icon=icon;this.kind=kind;this.payload=payload;this.catalogId=catalogId;this.configuredLabel=configuredLabel;this.configuredIcon=configuredIcon;this.defaultIcon=defaultIcon;this.stateToggle=stateToggle;}
+        Item(String label,String icon,String kind,String payload,String catalogId,String configuredLabel,String configuredIcon,boolean defaultIcon,boolean stateToggle,int sourceIndex){this.sourceIndex=sourceIndex;this.label=label;this.icon=icon;this.kind=kind;this.payload=payload;this.catalogId=catalogId;this.configuredLabel=configuredLabel;this.configuredIcon=configuredIcon;this.defaultIcon=defaultIcon;this.stateToggle=stateToggle;}
+    }
+    static List<Item> orderedItems(LuaValue keys, LuaValue presets, com.osfans.trime.keyboard.MenuOrder order,
+                                   List<com.osfans.trime.core.MenuSnapshot.Option> switches) {
+        List<Item> custom = items(keys, presets);
+        List<Item> result = new ArrayList<>();
+        for (com.osfans.trime.keyboard.MenuOrder.Slot slot : order.items()) {
+            if (slot.group || slot.switchIndex >= 0) {
+                String label = slot.group ? "方案开关" : switches.get(slot.switchIndex).label;
+                result.add(new Item(label, label, "schema_switch", "", "", "", "", false, true, 0));
+            } else result.add(custom.get(slot.sourceIndex - 1));
+        }
+        return result;
     }
     static final class Choice {
         final String id,label,icon;
@@ -82,6 +95,10 @@ final class MenuButtonConfig {
         all.add(stateChoice("hint","助记开关","_hide_key_hint","有助记","无助记"));
         all.add(stateChoice("vibration","振动开关","_disable_vibration","振动开","振动关"));
         all.add(stateChoice("sound","音效开关","_disable_sound","音效开","音效关"));
+        all.add(stateChoice("cloud","云输入开关","cloud_input","云输入关","云输入开"));
+        all.add(stateChoice("ai_cloud","AI云输入开关","ai_cloud_input","AI云输入关","AI云输入开"));
+        all.add(stateChoice("cloud_history","云词历史翻译器开关","cloud_history","云词历史关","云词历史开"));
+        all.add(choice("cloud_settings","云输入设置","云输入设置","SETTINGS","cloud",null,null));
         all.add(choice("symbols","符号","符号","Eisu_toggle",null,"symbols",null));
         all.add(choice("scripts","脚本","脚本","SETTINGS","scripts",null,null));
         all.add(choice("tools","工具","工具","SETTINGS","tools",null,null));
@@ -135,7 +152,7 @@ final class MenuButtonConfig {
             label=display.label;image=display.icon;
             String configuredLabel=entry.istable()?entry.get("label").optjstring(""):"",configuredIcon=entry.istable()?entry.get("icon").optjstring(""):"";
             boolean stateToggle=!com.osfans.trime.keyboard.MenuKeyState.toggle(entry,presets).isEmpty();
-            out.add(new Item(label,image,kind,payload,catalog,configuredLabel,configuredIcon,entry.istable()&&entry.get("icon_default").optboolean(false),stateToggle));
+            out.add(new Item(label,image,kind,payload,catalog,configuredLabel,configuredIcon,entry.istable()&&entry.get("icon_default").optboolean(false),stateToggle,i));
         }return Collections.unmodifiableList(out);
     }
     private static boolean matches(LuaValue a,LuaValue b){

@@ -73,7 +73,6 @@ public final class RimeOperationNotifications implements RimeOperationController
     private boolean success;
     private volatile String stage;
     private volatile long stageStarted = startedElapsed;
-    private String lastDictionary = "";
     private int[] taskCounts;
     private final ArrayList<String> failures = new ArrayList<>();
     private boolean refreshScheduled;
@@ -297,11 +296,21 @@ public final class RimeOperationNotifications implements RimeOperationController
         stage = next;
         stageStarted = SystemClock.elapsedRealtime();
         log.stage(next, kind, stageStarted);
-        if (fileLog != null) fileLog.append((kind == RimeOperationLog.Kind.FAILED ? "E" : "I") + " [阶段] " + next);
+        if (fileLog != null) {
+            String level = kind == RimeOperationLog.Kind.ERROR || kind == RimeOperationLog.Kind.FAILED ? "E"
+                    : kind == RimeOperationLog.Kind.WARNING ? "W" : "I";
+            fileLog.append(level + " [阶段] " + next);
+        }
         if (!refreshScheduled) {
             refreshScheduled = true;
             main.postDelayed(refresh, Math.max(0, 500 - (SystemClock.elapsedRealtime() - lastPublished)));
         }
+    }
+
+    private synchronized void event(String message, RimeOperationLog.Kind kind) {
+        if (message == null || message.isEmpty() || !active) return;
+        log.event(message, kind, SystemClock.elapsedRealtime());
+        changed();
     }
 
     /** Also accepts stage-only events from older native libraries. */
@@ -322,26 +331,33 @@ public final class RimeOperationNotifications implements RimeOperationController
         message = message.trim();
         int[] counts = taskCounts(message);
         if (counts != null) taskCounts = counts;
+        String advisory = RimeOperationLog.advisoryForEngineError(message);
+        if (advisory != null) {
+            event(advisory, RimeOperationLog.Kind.WARNING);
+            return;
+        }
+        if (RimeOperationLog.isExpectedWorkspaceConfigProbe(message)) return;
+        if (source != null && (source.equals("W") || source.startsWith("W "))) {
+            event("引擎警告：" + message, RimeOperationLog.Kind.WARNING);
+            return;
+        }
         String failure = failureForLog(message);
         if (failure == null && error && counts == null) failure = "引擎错误：" + message;
         if (failure != null) {
             if (failure.length() > 1600) failure = failure.substring(0, 1600) + "…";
             if (!failures.contains(failure) && failures.size() < 8) failures.add(failure);
-            stage(failure, RimeOperationLog.Kind.FAILED);
+            stage(failure, RimeOperationLog.Kind.ERROR);
             return;
         }
         String next = stageForLog(message);
-        if (message != null && message.startsWith("preparing dictionary '")) lastDictionary = quoted(message);
-        if (next != null && !lastDictionary.isEmpty() && (message.startsWith("building prism")
-                || message.startsWith("Pass ") || message.startsWith("num of entries to encode:"))) {
-            next += "（" + lastDictionary + "）";
-        }
         if (next != null) {
             stage(next, recordKind(message));
         }
     }
 
     static String failureForLog(String message) {
+        if (message.startsWith("unit '") && message.endsWith("' failed to compile."))
+            return "方案词典编译失败：" + quoted(message) + "。\n" + message;
         if (message.startsWith("Error opening db '")) {
             return "无法打开用户词典「" + quoted(message) + "」"
                     + (message.contains("read-only") ? "进行只读备份" : "") + "。\n" + message;
@@ -433,6 +449,8 @@ public final class RimeOperationNotifications implements RimeOperationController
         if (text.contains("updating workspace.")) return "读取配置并更新方案";
         if (text.contains("updating schemas.")) return "加载并编译方案列表";
         if (text.startsWith("schema: ")) return "正在处理方案：" + tail(text, "schema: ");
+        if (text.startsWith("compiling unit '")) return "正在编译方案词典：" + quoted(text);
+        if (text.startsWith("unit '") && text.endsWith("' is ready.")) return "方案词典编译完成：" + quoted(text);
         if (text.contains("preparing dictionary '")) return "正在编译词典：" + quoted(text);
         if (text.startsWith("compiling dictionary for ")) return "编译方案词典：" + fileName(tail(text, "compiling dictionary for "));
         if (text.startsWith("building table: ")) return "构建词典索引：" + fileName(tail(text, "building table: "));

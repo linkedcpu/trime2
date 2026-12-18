@@ -104,7 +104,7 @@ composition = {
     min_width = 40, min_height = 0, max_width = 230, max_height = 400,
     padding = { left = 5, top = 5, right = 5, bottom = 5 },
     line_spacing = 0, line_spacing_multiplier = 1.2, spacing = 1,
-    border = 0, round_corner = 8, corner_radius = 8,
+    border = 0, corner_radius = 8,
     pressed = { text_color = 0xFFE4EBD4, background = 0xFF425C53 },
     key = {
         text_color = preedit.text_color, text_size = 18, background = 0x00000000,
@@ -124,6 +124,7 @@ height = keyboard.height + candidate.height
 menu = {
     background = 0xFF142B29, column_count = 4, spacing = 4, padding = 6,
     item_height = 48, icon_size = 24, show_labels = true,
+    expand_schema_switches = true,
     key = { background = 0xFF23413B, text_color = 0xFFE4EBD4, text_size = 12,
         corner_radius = 8, elevation = 2, shadow_color = 0x44070F0D,
         pressed = { background = 0xFF36544A, text_color = 0xFFE4EBD4 } },

@@ -78,6 +78,7 @@ public class KeyView extends FrameLayout implements View.OnClickListener {
     private boolean mRectInvalidated;
     private boolean mSelected;
     private TextView keyPreview;
+    private KeyPreviewLayer previewLayer;
     private Animator.AnimatorListener mAnimatorListener;
     //private TextView mHintUp;
     //private TextView mHintDown;
@@ -252,7 +253,12 @@ public class KeyView extends FrameLayout implements View.OnClickListener {
         if (pressed) {
             // 2. 将此 KeyView 自身在父容器中的 Z 轴提升（防止自身及子 View/遮罩被后刷新的 View 遮挡）
             float z = mMaskStyle.getTranslationZ();
-            setTranslationZ(z >= 0 ? pressedZ + z : -pressedZ + z);
+            // Keep the key and its popup preview above neighboring keys. The
+            // mask's Z value is relative to the key contents; applying a
+            // negative value to this outer view also lowers keyPreview, which
+            // makes the preview render behind neighboring keys.
+            setTranslationZ(pressedZ + Math.max(0f, z));
+            mMaskView.setTranslationZ(z);
             mMaskView.setVisibility(VISIBLE);
             // 按下特效：透明度淡入，配合微小的缩放效果
             mMaskView.setAlpha(0f);
@@ -391,19 +397,29 @@ public class KeyView extends FrameLayout implements View.OnClickListener {
             return;
         if (mKey == null)
             return;
-        if (keyPreview == null)
-            return;
         if (!isPressed) {
-            keyPreview.animate().cancel();
-            keyPreview.setVisibility(GONE);
+            hidePreview();
             return;
         }
+        ensurePreview();
+        if (keyPreview == null) return;
         KeyStyle previewStyle = mKeyStyle.getKeyStyle("preview", mKeyStyle);
         if (text != null) {
             keyPreview.setText(text instanceof Spanned ? text : previewStyle.getSpan(text.toString()));
         } else {
-            keyPreview.setVisibility(GONE);
+            hidePreview();
             return;
+        }
+        KeyPreviewLayer layer = KeyPreviewLayer.find(this);
+        if (previewLayer != layer && previewLayer != null) previewLayer.remove(this);
+        previewLayer = layer;
+        if (layer != null) {
+            layer.show(this, keyPreview, previewStyle.getWidth(ViewGroup.LayoutParams.MATCH_PARENT),
+                    previewStyle.getHeight(ViewGroup.LayoutParams.MATCH_PARENT));
+        } else if (keyPreview.getParent() == null) {
+            // Standalone/custom keyboard previews can still use their local parent.
+            addView(keyPreview, new LayoutParams(previewStyle.getWidth(ViewGroup.LayoutParams.MATCH_PARENT),
+                    previewStyle.getHeight(ViewGroup.LayoutParams.MATCH_PARENT), Gravity.CENTER));
         }
         /*if (mAnimatorListener == null) {
             mAnimatorListener = new Animator.AnimatorListener() {
@@ -451,6 +467,12 @@ public class KeyView extends FrameLayout implements View.OnClickListener {
                 .start();
     }
 
+    private void hidePreview() {
+        if (keyPreview == null) return;
+        keyPreview.animate().cancel(); keyPreview.setVisibility(INVISIBLE);
+        if (previewLayer != null) previewLayer.hide(this);
+    }
+
     private void updateTextColor(TextView view, boolean isPressed, KeyStyle style) {
         if (view == null)
             return;
@@ -473,10 +495,7 @@ public class KeyView extends FrameLayout implements View.OnClickListener {
             mPressed = false;
             setPressed(true);
         }
-        if (keyPreview != null) {
-            keyPreview.animate().cancel();
-            keyPreview.setVisibility(GONE);
-        }
+        hidePreview();
         if (mInKeyboard)
             return;
         ViewParent parent = getParent();
@@ -506,10 +525,9 @@ public class KeyView extends FrameLayout implements View.OnClickListener {
         if (keyRoot != null) {
             keyRoot.animate().cancel();
         }
-        if (keyPreview != null) {
-            keyPreview.animate().cancel();
-            keyPreview.setVisibility(GONE);
-        }
+        hidePreview();
+        if (previewLayer != null) { previewLayer.remove(this); previewLayer = null; }
+        popupKeyboard = null;
         // 2. 彻底移除所有 Callback，防止销毁后执行 Runnable 导致的内存泄漏
         removeCallbacks(mLongClickRunnable);
         removeCallbacks(mRepeatableRunnable);
@@ -865,23 +883,31 @@ public class KeyView extends FrameLayout implements View.OnClickListener {
         Style padding = mKeyStyle.getStyle("padding");
         keyRoot.setPadding(padding.getSize("left", 0), padding.getSize("top", 0), padding.getSize("right", 0), padding.getSize("bottom", 0));
         addView(keyRoot, params);
-        if (mKeyStyle.hasKey("preview")) {
+        // Preview views are created on first use and hosted outside the clipped panel.
+        initMask();
+    }
+
+    private void ensurePreview() {
+        if (keyPreview == null && mKeyStyle.hasKey("preview")) {
             KeyStyle previewStyle = mKeyStyle.getKeyStyle("preview", mKeyStyle);
             // 可选玻璃材质：仍然使用原有 TextView 的位置、尺寸及动画。
             if (previewStyle.get("glass_preview").optboolean(false)) {
                 keyPreview = new LiquidGlassFrameLayout.GlassPreview(getContext(), previewStyle);
                 // 属性动画通常复用显示列表，折射必须随实际位移/缩放重新采样。
-                keyPreview.animate().setUpdateListener(animation -> keyPreview.invalidate());
             } else {
                 keyPreview = new TextView(getContext());
             }
             keyPreview.setIncludeFontPadding(true);
+            keyPreview.animate().setUpdateListener(animation -> {
+                if (keyPreview instanceof LiquidGlassFrameLayout.GlassPreview) keyPreview.invalidate();
+                if (previewLayer != null) previewLayer.invalidate();
+            });
 
             // 关键修复 2：如果背景是自定义绘制的，强制设置轮廓提供者以产生阴影
             keyPreview.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
             keyPreview.setClipToOutline(false); // 允许阴影溢出边界绘制
             keyPreview.setBackground(previewStyle.getBackground());
-            keyPreview.setVisibility(GONE);
+            keyPreview.setVisibility(INVISIBLE);
             keyPreview.setGravity(Gravity.CENTER);
             keyPreview.setElevation(previewStyle.getElevation());
             keyPreview.setTextSize(TypedValue.COMPLEX_UNIT_DIP, previewStyle.getTextSize());
@@ -893,8 +919,10 @@ public class KeyView extends FrameLayout implements View.OnClickListener {
                     keyPreview.setOutlineSpotShadowColor(dShadowColor);
                 }
             }
-            addView(keyPreview, new LayoutParams(previewStyle.getWidth(ViewGroup.LayoutParams.MATCH_PARENT), previewStyle.getHeight(ViewGroup.LayoutParams.MATCH_PARENT), Gravity.CENTER));
         }
+    }
+
+    private void initMask() {
         // ====== 新增：初始化按下遮罩 View ======
         mMaskStyle = mPressedStyle.getKeyStyle("mask"); // 支持在配色/主题样式中单独配置 mask 属性
         if (mMaskStyle != null && mMaskStyle.isShow()) {
@@ -1055,7 +1083,15 @@ public class KeyView extends FrameLayout implements View.OnClickListener {
         getLocationOnScreen(point);
         int x = point[0];
         int width = getWidth();
-        addView(popupKeyboard, new FrameLayout.LayoutParams(popupKeyboard.getRawWidth(), popupKeyboard.getRawHeight(), Gravity.TOP | Gravity.LEFT));
+        hidePreview();
+        KeyPreviewLayer layer = KeyPreviewLayer.find(this);
+        if (previewLayer != layer && previewLayer != null) previewLayer.remove(this);
+        previewLayer = layer;
+        if (layer == null) {
+            addView(popupKeyboard, new FrameLayout.LayoutParams(popupKeyboard.getRawWidth(), popupKeyboard.getRawHeight(), Gravity.TOP | Gravity.LEFT));
+        } else {
+            layer.show(this, popupKeyboard, popupKeyboard.getRawWidth(), popupKeyboard.getRawHeight(), Gravity.TOP | Gravity.LEFT);
+        }
         int dx = x + width / 2 - popupKeyboard.getRawWidth() / 2;
         TrimeService trime = TrimeService.getInstance();
         if (dx < 0)
@@ -1210,9 +1246,19 @@ public class KeyView extends FrameLayout implements View.OnClickListener {
             }
 
             if (event.getAction() == MotionEvent.ACTION_UP || event.getAction() == MotionEvent.ACTION_CANCEL) {
-                popupKeyboard.dispatchTouchEvent(event);
-                removeView(popupKeyboard);
-                popupKeyboard = null;
+                FloatKeyboard popup = popupKeyboard;
+                try {
+                    popup.dispatchTouchEvent(event);
+                } finally {
+                    // 回调可能已移除当前弹层或更换键盘，不能再清理新的弹层。
+                    if (popupKeyboard == popup) {
+                        popupKeyboard = null;
+                        if (previewLayer != null) previewLayer.remove(this);
+                    }
+                    // 独立/自定义键盘可能把弹层直接放在按键内；即使按键已
+                    // detach，也要移除捕获的旧弹层，避免重新显示时残留。
+                    if (popup.getParent() == this) removeView(popup);
+                }
                 return true;
             }
         }

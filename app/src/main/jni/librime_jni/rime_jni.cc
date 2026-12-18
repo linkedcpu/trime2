@@ -3,10 +3,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <rime_api.h>
-#include <glog/logging.h>
+#include <rime/service.h>
+#include <rime/logging.h>
+#include <rime/context.h>
+#include <rime/menu.h>
 #include <lua.h>
 
 #include <atomic>
+#include <ctime>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -16,6 +20,7 @@
 #include "objconv.h"
 #include "proto.h"
 #include "session.h"
+#include "cloud_history.h"
 
 #define MAX_BUFFER_LENGTH 2048
 
@@ -34,7 +39,7 @@ bool isEngineProgressLog(const char *message, size_t length) {
       "updating rime installation info", "creating installation info",
       "changes detected; starting maintenance", "running deployment tasks",
       "starting work thread for ", "updating workspace.", "updating schemas.",
-      "schema: ", "preparing dictionary '", " is ready.",
+      "schema: ", "compiling unit '", "preparing dictionary '", " is ready.",
       "compiling dictionary for ", "building table: ", "building prism",
       "collecting entries from ", "loading preset vocabulary: ",
       "Pass 1: total ", "Pass 2: total ", "Pass 3: total ",
@@ -53,31 +58,29 @@ bool isEngineProgressLog(const char *message, size_t length) {
   return false;
 }
 
-class RimeProgressLogSink final : public google::LogSink {
- public:
-  void send(google::LogSeverity severity, const char * /* full_filename */,
-            const char *base_filename, int line,
-            const google::LogMessageTime & /* time */, const char *message,
-            size_t message_len) override {
-    if (severity < google::GLOG_INFO || message == nullptr) return;
-    const bool progress = severity >= google::GLOG_ERROR || isEngineProgressLog(message, message_len);
+void sendRimeProgressLog(rime::LogSeverity severity, const char *source_file,
+                         int line, const std::string &message) {
+    if (severity < rime::LogSeverity::Info) return;
+    const auto *message_data = message.data();
+    const auto message_len = message.size();
+    const bool progress = severity >= rime::LogSeverity::Warning || isEngineProgressLog(message_data, message_len);
     const auto state = operationResult.load();
     const bool capture = operationId.load() > 0 && (state == Preparing || state == Running);
     if (!progress && !capture) {
       return;
     }
-    // glog holds its internal lock here: the Java receiver only queues UI work,
-    // and must not query the engine or log through glog in this callback.
+    // The Java receiver only queues UI work and must not re-enter the engine.
     auto env = GlobalRef->AttachEnv();
+    if (!env) return;
     if (env->ExceptionCheck()) return;
     try {
       JRef<jobjectArray> args(
           env, env->NewObjectArray(5, GlobalRef->Object, nullptr));
-      JString text(env, std::string(message, message_len));
-      JString error(env, severity >= google::GLOG_ERROR ? "error" : "stage");
-      const char level = severity >= google::GLOG_FATAL ? 'F' : severity >= google::GLOG_ERROR ? 'E'
-                         : severity >= google::GLOG_WARNING ? 'W' : 'I';
-      const std::string source = std::string(1, level) + " " + (base_filename ? base_filename : "native")
+      JString text(env, message);
+      JString error(env, severity >= rime::LogSeverity::Error ? "error" : "stage");
+      const char level = severity >= rime::LogSeverity::Fatal ? 'F' : severity >= rime::LogSeverity::Error ? 'E'
+                         : severity >= rime::LogSeverity::Warning ? 'W' : 'I';
+      const std::string source = std::string(1, level) + " " + (source_file ? source_file : "native")
                                  + ":" + std::to_string(line);
       if (*args && *text && *error) {
         env->SetObjectArrayElement(*args, 0, *text);
@@ -93,13 +96,13 @@ class RimeProgressLogSink final : public google::LogSink {
       // A malformed diagnostic must not interrupt deployment or synchronization.
     }
     if (env->ExceptionCheck()) env->ExceptionClear();
-  }
-};
+}
 
 void installRimeProgressLogSink() {
-  static RimeProgressLogSink sink;
   static std::once_flag installed;
-  std::call_once(installed, [] { google::AddLogSink(&sink); });
+  std::call_once(installed, [] {
+    rime::AddLogSink(sendRimeProgressLog);
+  });
 }
 }  // namespace
 
@@ -124,7 +127,7 @@ class Rime {
     return instance;
   }
 
-  bool startup(bool fullCheck, jlong id,
+  bool startup(bool fullCheck, jlong id, bool compiledOnly,
                const RimeNotificationHandler &notificationHandler) {
     if (!rime) return false;
     // Direct Java/Lua callers must not reassign callbacks while old work is running.
@@ -147,7 +150,16 @@ class Rime {
     rime->setup(&trime_traits);
     installRimeProgressLogSink();
     rime->initialize(&trime_traits);
+    trime::RegisterCloudHistory();
     rime->set_notification_handler(notificationHandler, GlobalRef->jvm);
+    if (compiledOnly) {
+      // Keep levers and the real installation/sync identity, but never schedule
+      // maintenance against the live build when opening a verified workspace.
+      rime->deployer_initialize(&trime_traits);
+      bool ready = rime->run_task("installation_update");
+      operationResult = ready ? NotStarted : Failure;
+      return ready;
+    }
     bool started = rime->start_maintenance(fullCheck);
     int preparing = Preparing;
     operationResult.compare_exchange_strong(preparing, started ? Running : NotStarted);
@@ -210,6 +222,31 @@ class Rime {
 
   bool selectSchema(std::string_view schemaId) {
     return rime->select_schema(session(), schemaId.data());
+  }
+
+  void refreshCloudHistory() {
+    if (auto current = rime::Service::instance().GetSession(session(false)))
+      current->context()->RefreshNonConfirmedComposition();
+  }
+
+  bool isCloudHistoryCandidate(size_t index) {
+    auto current = rime::Service::instance().GetSession(session(false));
+    if (!current || current->context()->composition().empty()) return false;
+    auto menu = current->context()->composition().back().menu;
+    if (!menu) return false;
+    for (const auto& candidate : rime::Candidate::GetGenuineCandidates(menu->GetCandidateAt(index)))
+      if (candidate && candidate->type() == "cloud_history") return true;
+    return false;
+  }
+
+  std::string candidateInput(size_t index) {
+    auto current = rime::Service::instance().GetSession(session(false));
+    if (!current || current->context()->composition().empty()) return {};
+    auto menu = current->context()->composition().back().menu;
+    auto candidate = menu ? menu->GetCandidateAt(index) : nullptr;
+    const auto& input = current->context()->input();
+    if (!candidate || candidate->start() >= candidate->end() || candidate->end() > input.size()) return {};
+    return input.substr(candidate->start(), candidate->end() - candidate->start());
   }
 
   std::string rawInput() {
@@ -354,7 +391,7 @@ Java_com_osfans_trime_core_Rime_getOpenCCVersion(JNIEnv *env, jclass) {
 
 extern "C" JNIEXPORT jboolean JNICALL Java_com_osfans_trime_core_Rime_startupRimeForOperation(
     JNIEnv *env, jclass clazz, jstring shared_dir, jstring user_dir,
-    jstring version_name, jboolean full_check, jlong id) {
+    jstring version_name, jboolean full_check, jlong id, jboolean compiled_only) {
   // for rime shared data dir
   setenv("RIME_SHARED_DATA_DIR", CString(env, shared_dir), 1);
   // for rime user data dir
@@ -376,6 +413,7 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_osfans_trime_core_Rime_startupRim
       else if (strcmp(message_value, "success") == 0) operationResult = Success;
       else if (strcmp(message_value, "failure") == 0) operationResult = Failure;
     }
+    if (!env) return;
     auto vararg = JRef<jobjectArray>(
         env, env->NewObjectArray(type == 3 ? 2 : 1, GlobalRef->Object, nullptr));
     env->SetObjectArrayElement(vararg, 0, JString(env, message_value));
@@ -387,7 +425,26 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_osfans_trime_core_Rime_startupRim
                               type, *vararg);
   };
 
-  return Rime::Instance().startup(full_check, id, notificationHandler);
+  return Rime::Instance().startup(full_check, id, compiled_only, notificationHandler);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_osfans_trime_core_Rime_workspaceNeedsUpdate(JNIEnv *, jclass) {
+  auto &deployer = rime::Service::instance().deployer();
+  return deployer.RunTask("detect_modifications", std::vector<rime::path>{
+      deployer.user_data_dir, deployer.shared_data_dir});
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_osfans_trime_core_Rime_recordWorkspaceUpdate(JNIEnv *, jclass) {
+  // Mirror WorkspaceUpdate on the live user config without replacing user.yaml
+  // with the deployment process's private copy.
+  auto *api = rime_get_api();
+  RimeConfig config{};
+  if (api->user_config_open("user", &config)) {
+    api->config_set_int(&config, "var/last_build_time", static_cast<int>(std::time(nullptr)));
+    api->config_close(&config);
+  }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -585,4 +642,115 @@ Java_com_osfans_trime_core_Rime_getRimeCandidates(JNIEnv *env, jclass clazz,
                                                   jint limit) {
   return rimeCandidateListToJObjectArray(
       env, Rime::Instance().getCandidates(start_index, limit));
+}
+
+namespace {
+// JNI's modified UTF-8 encodes emoji differently; cloud words use standard UTF-8.
+std::string cloudString(JNIEnv* env, jstring value) {
+  if (!value) return {};
+  const jchar* chars = env->GetStringChars(value, nullptr);
+  if (!chars) throw std::runtime_error("Cannot read cloud dictionary entry");
+  std::u16string text(reinterpret_cast<const char16_t*>(chars), env->GetStringLength(value));
+  env->ReleaseStringChars(value, chars);
+  return utf8::utf16to8(text);
+}
+jobjectArray cloudStrings(JNIEnv* env, const std::vector<std::string>& values) {
+  JRef<jclass> cls(env, env->FindClass("java/lang/String"));
+  auto array = env->NewObjectArray(values.size(), *cls, nullptr);
+  for (size_t i = 0; i < values.size(); ++i)
+    env->SetObjectArrayElement(array, i, JString(env, values[i]));
+  return array;
+}
+}
+
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_com_osfans_trime_core_Rime_getCloudHistorySchemas(JNIEnv* env, jclass) {
+  try { return cloudStrings(env, trime::CloudHistorySchemas()); }
+  catch (const std::exception& e) { throwJavaException(env, e.what()); return nullptr; }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_osfans_trime_core_Rime_isCloudHistoryCandidate(JNIEnv* env, jclass, jint index) {
+  return index >= 0 && Rime::Instance().isCloudHistoryCandidate(index);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_osfans_trime_core_Rime_getCloudHistoryCandidateInput(JNIEnv* env, jclass, jint index) {
+  auto input = index >= 0 ? Rime::Instance().candidateInput(index) : std::string();
+  auto utf16 = utf8::utf8to16(input);
+  return env->NewString(reinterpret_cast<const jchar*>(utf16.data()), utf16.size());
+}
+
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_com_osfans_trime_core_Rime_getCloudHistoryEntries(JNIEnv* env, jclass, jstring schema) {
+  try {
+    auto dict = trime::OpenCloudHistory(cloudString(env, schema));
+    if (!dict) throw std::runtime_error("无法打开云词库");
+    rime::UserDictEntryIterator entries;
+    dict->LookupWords(&entries, "", true);
+    std::vector<std::string> values;
+    for (; !entries.exhausted(); entries.Next()) {
+      auto entry = entries.Peek();
+      if (!entry) continue;
+      auto code = entry->custom_code;
+      if (!code.empty() && code.back() == ' ') code.pop_back();
+      if (!trime::ValidCloudEntry(code, entry->text)) continue;
+      values.insert(values.end(), {code, entry->text, std::to_string(entry->commit_count)});
+    }
+    return cloudStrings(env, values);
+  } catch (const std::exception& e) { throwJavaException(env, e.what()); return nullptr; }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_osfans_trime_core_Rime_updateCloudHistoryEntries(JNIEnv* env, jclass,
+                                                         jstring schema, jobjectArray rows) {
+  try {
+    if (!rows) return false;
+    const auto size = env->GetArrayLength(rows);
+    if (size % 3 || size > 30003) return false;
+    struct Change { std::string code, text; int count; };
+    std::vector<Change> changes;
+    for (int i = 0; i < size; i += 3) {
+      JRef<jstring> code(env, env->GetObjectArrayElement(rows, i));
+      JRef<jstring> text(env, env->GetObjectArrayElement(rows, i + 1));
+      JRef<jstring> count(env, env->GetObjectArrayElement(rows, i + 2));
+      Change change{cloudString(env, *code), cloudString(env, *text), std::stoi(cloudString(env, *count))};
+      if (!trime::ValidCloudEntry(change.code, change.text) || change.count < -1 || change.count > 1000000)
+        return false;
+      changes.push_back(std::move(change));
+    }
+    auto dict = trime::OpenCloudHistory(cloudString(env, schema));
+    if (!dict || !dict->NewTransaction()) return false;
+    struct Rollback {
+      rime::UserDictionary* dict;
+      ~Rollback() { if (dict) dict->AbortPendingTransaction(); }
+    } rollback{dict.get()};
+    for (const auto& change : changes) {
+      rime::DictEntry entry;
+      entry.custom_code = change.code; entry.text = change.text;
+      int count = change.count;
+      // Imports merge by maximum frequency, so importing the same file twice
+      // never duplicates entries or doubles their learning weight.
+      if (count > 0) {
+        rime::UserDictEntryIterator existing;
+        dict->LookupWords(&existing, change.code, false);
+        for (; !existing.exhausted(); existing.Next()) {
+          auto old = existing.Peek();
+          if (old && old->custom_code == change.code + " " && old->text == change.text) {
+            count = std::max(0, count - old->commit_count); break;
+          }
+        }
+        if (!count) continue;
+      } else if (!count) count = 1;  // Selecting a cloud result learns once.
+      if (!dict->UpdateEntry(entry, count)) {
+        return false;
+      }
+    }
+    bool ok = dict->CommitPendingTransaction();
+    if (ok) rollback.dict = nullptr;
+    if (ok) {
+      Rime::Instance().refreshCloudHistory();
+    }
+    return ok;
+  } catch (const std::exception& e) { throwJavaException(env, e.what()); return false; }
 }

@@ -4,7 +4,7 @@
 
 开发者：[nirenr](https://github.com/nirenr)
 
-[项目仓库](https://github.com/nirenr/trime2) · [版本下载](https://github.com/nirenr/trime2/releases) · [Rime 输入法引擎](https://github.com/rime/librime)
+[项目仓库](https://github.com/nirenr/trime2) · [版本下载](https://github.com/nirenr/trime2/releases) · [更新日志](CHANGELOG.zh-CN.md) · [Rime 输入法引擎](https://github.com/rime/librime)
 
 中文兔将 Rime 的输入方案与 Android 键盘的外观、布局和交互相结合。输入规则由 Rime 管理，主题、配色及键盘布局则由 Lua 配置控制。既可以直接使用内置配置，也可以通过可视化编辑器打造自己的输入法，无需从头编写主题代码。
 
@@ -78,11 +78,11 @@ Documents/rime/
 name = "我的主题"
 author = "nirenr"
 style = "light"
-keyboard = "qwerty26"
+local def_keyboard = "qwerty26"
 
 function get_keyboard(id, alphabet)
     if id == "" then
-        return keyboard
+        return def_keyboard
     end
     if string.find(alphabet, "%d") then
         return "qwerty36"
@@ -90,7 +90,7 @@ function get_keyboard(id, alphabet)
     if string.find(alphabet, "/") then
         return "qwerty27"
     end
-    return keyboard
+    return def_keyboard
 end
 ```
 
@@ -99,7 +99,7 @@ end
 | `name` | 主题显示名称 |
 | `author` | 作者 |
 | `style` | 默认配色目录名，不含路径 |
-| 示例变量 `keyboard` | 供示例中的 `get_keyboard()` 返回的默认布局名；变量名可自定，不是引擎固定读取的主题属性 |
+| 局部变量 `def_keyboard` | 供示例中的 `get_keyboard()` 返回的默认布局名；变量名可自定，使用局部变量避免与样式中的 `keyboard` 表冲突 |
 | `get_keyboard(id, alphabet)` | 根据方案 ID 和编码字符集选择键盘；用户手动指定的键盘优先 |
 | `action_labels` | 输入框不同动作对应的回车键标签 |
 | `preset_keys` | 可被键盘及工具栏引用的预设事件 |
@@ -215,6 +215,83 @@ key = {
 颜色使用 Android ARGB 格式 `0xAARRGGBB`，其中 `AA` 表示透明度（`00` 完全透明，`FF` 完全不透明）。例如 `0xffffffff` 为白色，`0xff000000` 为黑色，`0x80000000` 为半透明黑色。
 
 常见样式属性包括 `background`、`text_color`、`text_size`、`font`、`corner_radius`、`stroke_color`、`stroke_width`、`elevation`、`shadow_color`、`padding` 和 `margins`。不同组件实际读取的属性并不完全相同，不应将普通按键的全部属性套用到候选文字或工具栏按钮。
+
+在配色根节点设置 `corner_radius = 16`，可按圆角裁剪整个输入区域的背景、候选栏、键盘和菜单；单手模式的中间面板同时使用该圆角。`corner_radii = {16, 16, 16, 16, 0, 0, 0, 0}` 可分别设置左上、右上、右下、左下四角的 X/Y 半径（dp），优先于统一圆角。未设置时保持直角。样式编辑器的“基本信息”提供“整体圆角”和“整体高级圆角”编辑入口；按键预览与长按弹出面板在独立层显示，可以越出圆角边界。
+
+根节点还可设置跨应用背景模糊，仅作用于整个 `mRoot` 区域（单手模式包含侧边区域），悬浮时随键盘移动。需要 Android 12+ 且系统启用窗口模糊；关闭或不支持时使用不透明回退底色。候选栏、键盘及共享背景应按需要设为透明或半透明，不透明背景会遮住该效果；各组件原有的液体玻璃属性仍独立配置。系统窗口模糊只支持统一圆角，根节点使用八值圆角时，模糊区域采用最大半径向内收圆，内容仍按八值精确裁剪。
+
+```lua
+background = 0x66F0F3F8
+background_blur = true
+background_blur_radius = 24             -- dp，最终最多 150 px
+background_blur_fallback_color = 0xFFF0F3F8
+```
+
+这几个属性位于“样式编辑器 → 基本信息”，编辑器显示配置与背景预览，跨应用模糊需在实际输入法窗口查看。
+
+悬浮预编辑窗口及独立云候选窗口使用 `composition` 节点的圆角，同时裁剪背景、文字高亮与候选内容。它们的毛玻璃独立于根节点配置，编辑入口位于“样式编辑器 → 悬浮窗口（composition）”：
+
+```lua
+composition = {
+    -- 保留原有 window 等设置，在此节点添加以下属性
+    corner_radius = 16,                 -- 也可用 corner_radii 设置八值圆角
+    background = 0x66F0F3F8,
+    background_blur = true,             -- 默认关闭，需要 Android 12+ 系统支持
+    background_blur_radius = 24,
+    background_blur_fallback_color = 0xFFF0F3F8,
+}
+```
+
+模糊区域随悬浮窗口移动、增减候选和换行而更新，窗口隐藏时移除；不支持时使用回退底色。八值圆角的模糊区域限制与根节点相同。
+
+### 云输入
+
+主界面右上角菜单的“云输入设置”集中管理普通云输入、AI 云输入和云输入翻译器。键盘菜单的“添加功能”中也可添加“云输入设置”入口或各自的快捷开关。
+
+在键盘菜单的配置按钮中打开“添加功能”，选择“云输入开关”，或在自定义按键事件中选择 `Cloud_switch`。开关显示“云输入关／云输入开”，状态全局保存，默认关闭；现有自定义主题没有预定义键时，快速添加仍能创建可用的按钮。
+
+```lua
+Cloud_switch = {
+    toggle = "cloud_input",
+    send = "Mode_switch",
+    states = { "云输入关", "云输入开" },
+}
+```
+
+开启后，停止输入约 400 毫秒会将当前预编辑拼音发送至 Google 输入工具查询，支持预编辑中已转换为全拼的双拼方案。云候选在候选栏或预编辑窗上方独立显示，带 `☁` 标记，点击上屏，不替换 Rime 本地候选，也不占用笔画过滤提示窗口。密码框、禁止个性化学习的输入框、英文模式及非拼音字符不发起查询。
+
+云候选使用 `composition` 的背景、字体、圆角和背景模糊配置；`composition.cloud_max_entries` 为正数时限制显示数量（最多 8 条），`0` 或未设置时显示最多 3 条，负数显示最多 8 条。网络失败不影响本地输入；内存缓存最多 128 个拼音查询、有效期 5 分钟，服务销毁时清空。切换编码、方案或输入框，以及关闭云输入时，旧请求结果不会应用到新输入。
+
+“添加功能”中另有独立的“AI云输入开关”，对应预定义键 `AI_cloud_switch`，也可写成：
+
+```lua
+AI_cloud_switch = {
+    toggle = "ai_cloud_input",
+    send = "Mode_switch",
+    states = { "AI云输入关", "AI云输入开" },
+}
+```
+
+AI 云输入默认关闭，和普通云输入分别保存状态，两者可以同时启用。停止输入约 800 毫秒后，将当前方案、编码、预编辑和最多 24 条本地候选发送给 AI，返回最多 3 条建议；不发送聊天历史或输入框前文。它支持拼音、形码、数字编码等方案，通过本地候选帮助模型理解当前编码；自定义编码和新增词句的解码准确性仍取决于模型，需由用户选词确认。
+
+优先使用主题现有 `ai_config` 的 `base_url`、`model`、`key` 和兼容的 `extra_params`，未配置有效 AI 时使用内置蓝心小 V（自编译版本需要提供原有的蓝心构建密钥）。AI 云输入使用独立提示词、取消控制和最多 10 秒的请求时限，强制关闭流式输出；不会修改聊天功能的提示词和超时。已经配置的服务请求失败时保留本地输入，不自动将内容转发至其他服务。
+
+显示区域中 `☁` 表示普通云输入，`AI ·` 表示 AI 云输入。AI 推荐的本地候选通过 Rime 原有选词流程处理，保留学习及分段输入；模型补充的词句点击后直接上屏。两种来源的开关、过期响应校验、缓存及隐藏清理相互独立，密码框、英文模式和禁止个性化学习的输入框均不查询。
+
+“云输入翻译器”默认关闭。开启后，在普通云候选区或 AI 云候选区点选的词会按当前方案的**原始输入编码**立即记录，包括 AI 推荐的已有本地候选；本地候选仍保留原方案的学习流程。之后离线也可在 Rime 候选栏中显示，注释为“云词”，并沿用方案现有过滤器。无需修改方案文件或重新部署；关闭后停止学习和出词，保留已有词库。密码框、英文模式和禁止个性化学习的输入框不使用云词历史。
+
+云词使用 Rime 原生 LevelDB 用户词库，按方案组和方案分别保存于 `Documents/rime/schemas/<方案组>/cloud_<方案ID>.userdb/`，例如 `cloud_luna_pinyin.userdb`；仅路径特殊字符会转义，不兼容未发布时的旧十六进制名称。它是数据库目录，内部 `.log`、`.ldb` 等文件由 LevelDB 管理，参与原有用户词库同步。选词后立即提交数据库，使用 LevelDB 常规事务及日志写入机制；打开设置页会重新读取，页面已打开时也自动刷新。
+
+设置页可切换方案，搜索、新增、编辑、删除词条，也可导入、导出 UTF-8 文本。每行格式为 `词条<Tab>原始编码<Tab>次数`，次数可省略；原始编码保留大小写、数字和内部空格。相同编码和词条合并并保留较大次数；导出的文件含所属方案信息，避免误导入其他编码方案。单次最多导入 10,000 条、文件最大 8 MiB，导入后立即生效。
+
+```lua
+Cloud_history_switch = {
+    toggle = "cloud_history",
+    send = "Mode_switch",
+    states = { "云词历史关", "云词历史开" },
+}
+Cloud_settings = { label = "云输入设置", send = "SETTINGS", option = "cloud" }
+```
 
 ### 长按文字、助记与弹出提示
 
@@ -406,7 +483,7 @@ keys = {
 
 ### 2. 主题入口的完整使用方法
 
-主题目录名是配置 ID，`name` 是面向用户的名称。`style` 对应 `styles/` 下的目录。`get_keyboard(id, alphabet)` 是根据 Rime 方案选择布局的函数，不用于修改方案本身；其返回值对应 `keyboards/` 下不带 `.lua` 的文件名。上例中的 `keyboard` 只是该函数使用的默认值变量，变量名可自定，引擎不直接读取它。例如返回 `number` 时，应存在 `keyboards/number.lua` 或相应内置布局。
+主题目录名是配置 ID，`name` 是面向用户的名称。`style` 对应 `styles/` 下的目录。`get_keyboard(id, alphabet)` 是根据 Rime 方案选择布局的函数，不用于修改方案本身；其返回值对应 `keyboards/` 下不带 `.lua` 的文件名。上例中的 `def_keyboard` 是该函数使用的局部默认值变量，引擎不直接读取它；不要用全局 `keyboard` 字符串保存默认布局，以免与样式中的 `keyboard` 配置表冲突。例如返回 `number` 时，应存在 `keyboards/number.lua` 或相应内置布局。
 
 回车标签由 `action_labels` 定义：
 
@@ -640,6 +717,14 @@ toolbar.hide.text = "bunny.png"
 
 最后一个开关示例展示源码支持的 `options` / `states` / `name` / `reset` 表形式；具体开关应与方案中实际选项匹配。普通事件按钮、方案开关、收起按钮并不都具有完整 Key 的助记能力；完整事件表才可能加载对应助记。`toolbar.hide` 不支持键盘长按文字与方向助记。
 
+##### 键盘菜单
+
+键盘菜单的方案开关和自定义按钮共用 `menu.key` 卡片样式、`menu.column_count` 列数和 `menu.item_height` 高度。在样式编辑器的「菜单」节点可以设置「展开方案开关」，也可以在「管理按钮列表」中前移、后移项目。
+
+- `menu.expand_schema_switches = true`（默认）时，当前方案的开关直接排入 `menu.keys` 的按钮网格。
+- 设为 `false` 时，主页显示一个可排序的「方案开关」入口。点开后可在键盘内切换状态，再用返回键回到菜单。
+- 手写 `menu.keys` 时，`{ schema_switch = "ascii_mode" }` 指定单个开关的位置，`{ schema_switch = true }` 指定其余开关或折叠入口的位置。省略后者时，菜单将它放在自定义按钮之前。
+
 #### 4.3 展开候选、符号和剪贴板
 
 | 样式路径 | 含义 |
@@ -851,7 +936,23 @@ key_maps = {
 
 加载时先执行原始配置，再应用对应补丁；保存时重新计算最终差异，避免不断向原始源码追加历史修改。键盘的添加、删除和重排以最终结构为准。
 
-更多菜单提供原始源码编辑、补丁源码编辑、清除补丁及合并补丁到源码。普通保存不会主动合并；合并操作需预览、确认和校验，并备份相关文件。对于无法安全合并的动态 Lua 结构，编辑器可能拒绝合并。原始文件发生外部修改后，旧补丁可能因校验不一致而无法应用，应先备份并核对。
+更多菜单提供原始源码编辑、补丁源码编辑、清除补丁及合并补丁到源码。普通保存不会主动合并；合并操作需预览、确认和校验，并备份相关文件。对于无法安全合并的动态 Lua 结构，编辑器可能拒绝合并。
+
+主题、样式源文件更新后仍会尝试加载旧补丁。同一份源码与补丁只自动提醒一次；编辑器顶部可选择“保留补丁，关闭提醒”。如显示异常，可选择“备份并清除补丁”，确认后立即保存并刷新当前外观，无需再点保存。备份位于原补丁同一目录，文件名以 `.editor.bak` 结尾。
+
+补丁开头使用专用 Lua 注释区保存校验及提醒信息，与正文分开，不创建独立 `ver` 文件。例如（摘要为示意值）：
+
+```lua
+-- Trime patch info begin
+-- format: 1
+-- base-sha256: <最初绑定的源码 SHA-256>
+-- notified: <当前源码 SHA-256>:<补丁正文 SHA-256>
+-- confirmed: <当前源码 SHA-256>:<补丁正文 SHA-256>
+-- Trime patch info end
+-- 下方是补丁正文
+```
+
+`notified` 和 `confirmed` 仅在有对应状态时写入，分别表示已自动提醒、已在编辑器确认。正文校验排除整个信息区；关闭提醒只更新这几个固定字段，不修改正文，也不改变最初绑定的源码校验值。重启后状态仍有效，记录覆盖保存，不按版本累积。源码或补丁正文再次变化时会重新提醒，回退旧版本也可能再次提醒。旧版 `-- Trime editor base-sha256:` 注释及无信息头的手写补丁仍可读取，保存时写入新格式。键盘结构补丁和源码合并仍要求原始文件校验一致，关闭提醒不会放宽这些校验。
 
 Lua 补丁由中文兔实现，与 Rime 原生 `.custom.yaml` 定制机制不同，不可混用。编辑和保存源码前建议备份整个主题或方案组。
 

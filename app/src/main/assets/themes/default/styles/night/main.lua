@@ -253,7 +253,7 @@ composition = {
     line_spacing = 0, -- 候选词的行间距(px)
     line_spacing_multiplier = 1.2, -- 候选词的行间距(倍数)
     spacing = 1, -- 与预编辑或边缘的距离
-    round_corner = 8, -- 窗口圆角
+    corner_radius = 8, -- 窗口圆角
     elevation = 5, -- 阴影
     background = 0xaa222222, -- 颜色或者图片文件名
     movable = "false", -- 是否可移动窗口，或仅移动一次 true|false|once
@@ -289,7 +289,7 @@ composition = {
 --总高度
 height = keyboard.height + candidate.height
 
--- 原生菜单。方案切换和方案开关固定显示；keys 仅配置自定义功能按钮。
+-- 方案开关与自定义按钮共用 menu.key，位置可在菜单按钮管理中调整。
 menu = {
     background = keyboard.background or background,
     column_count = 4,
@@ -298,6 +298,7 @@ menu = {
     item_height = 48,
     icon_size = 24,
     show_labels = true,
+    expand_schema_switches = true,
     key = {
         background = key.background,
         text_color = key.text_color,

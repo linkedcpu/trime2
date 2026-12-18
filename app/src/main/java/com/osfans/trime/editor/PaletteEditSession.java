@@ -41,7 +41,8 @@ final class PaletteEditSession {
         Globals g=factory.create();baseChunk.load(g,source,"editor").call();return g;
     }
     private void apply(Globals g,String patch)throws IOException {
-        if(!patch.trim().isEmpty())patchChunk.load(g,patch,"@editor.custom.lua").call(g);
+        String body=LuaPatchManager.body(patch);
+        if(!body.trim().isEmpty())patchChunk.load(g,body,"@editor.custom.lua").call(g);
     }
     Globals evaluate(String source,String patch)throws IOException {
         Globals g=base(source);apply(g,patch);return g;
@@ -72,6 +73,13 @@ final class PaletteEditSession {
     Result editButtons(String source,String previous,String path,StyleButtonLists.Edit edit)throws IOException {
         Globals g=base(source);LuaPatchManager.Snapshot before=new LuaPatchManager.Snapshot(g);apply(g,previous);
         StyleButtonLists.apply(g,path,edit);
+        String next=LuaPatchManager.bindToBase(source,before.delta());
+        return next.equals(previous)?new Result(previous,null):new Result(next,evaluate(source,next));
+    }
+
+    Result editCompositionWindow(String source,String previous,CompositionWindowLists.Edit edit)throws IOException {
+        Globals g=base(source);LuaPatchManager.Snapshot before=new LuaPatchManager.Snapshot(g);apply(g,previous);
+        CompositionWindowLists.apply(g,edit);
         String next=LuaPatchManager.bindToBase(source,before.delta());
         return next.equals(previous)?new Result(previous,null):new Result(next,evaluate(source,next));
     }

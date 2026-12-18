@@ -26,11 +26,21 @@ final class PaletteGroupSnapshot {
                 if(!direct.istable()){direct=LuaValue.NIL;break;}
                 direct=direct.get(PaletteProperties.luaKey(part));
             }
-            if(direct.istable())continue;
+            if(direct.istable()&&!PaletteProperties.isCornerRadii(p))continue;
             PaletteResolver.Result r=resolver.resolve(p);
             List<String> paths=r.value.isnil()?Collections.emptyList():index!=null?index.paths(r.owner):aliases.computeIfAbsent(r.owner,resolver::paths);
             Field row=new Field(p,r.value,resolver.origin(p,r,paths));
-            fields.put(p,row);full.add(row);if(!r.value.isnil())visible.add(row);
+            fields.put(p,row);full.add(row);
+            boolean isDefined=!r.value.isnil()||p.equals("corner_radius")||p.equals("corner_radii")||p.equals("background_blur")||p.equals("composition.background_blur");
+            if(!isDefined&&(p.endsWith("background_blur_radius")||p.endsWith("background_blur_fallback_color"))){
+                int last=p.lastIndexOf('.');
+                isDefined=resolver.value((last<0?"":p.substring(0,last+1))+"background_blur").optboolean(false);
+            }
+            if(!isDefined&&PaletteProperties.isCornerRadii(p)){
+                String owner=p.substring(0,p.length()-"corner_radii".length());
+                isDefined=!resolver.value(owner+"corner_radius").isnil()||!resolver.value(owner+"round_corner").isnil();
+            }
+            if(isDefined)visible.add(row);
         }
     }
     Set<String> names(){return Collections.unmodifiableSet(all.keySet());}
@@ -45,11 +55,16 @@ final class PaletteGroupSnapshot {
             Field a=oldRows.get(i),b=newRows.get(i);if(!a.path.equals(b.path))return null;
             LuaValue av=a.actual.isnil()?oldSchema.fields.getOrDefault(a.path,LuaValue.NIL):a.actual;
             LuaValue bv=b.actual.isnil()?newSchema.fields.getOrDefault(b.path,LuaValue.NIL):b.actual;
-            if(a.actual.isnil()!=b.actual.isnil()||!a.origin.equals(b.origin)||!sameScalar(av,bv))changed.add(i);
+            if(a.actual.isnil()!=b.actual.isnil()||!a.origin.equals(b.origin)||!sameValue(av,bv))changed.add(i);
         }
         return changed;
     }
-    private static boolean sameScalar(LuaValue a,LuaValue b){
+    private static boolean sameValue(LuaValue a,LuaValue b){
+        if(a.istable()||b.istable()){
+            if(!a.istable()||!b.istable()||a.length()!=b.length())return false;
+            for(int i=1;i<=a.length();i++)if(!sameValue(a.get(i),b.get(i)))return false;
+            return true;
+        }
         return a.type()==b.type()&&(a.isnil()||a.isboolean()||a.type()==LuaValue.TNUMBER||a.type()==LuaValue.TSTRING)
             &&a.raweq(b)&&a.tojstring().equals(b.tojstring());
     }

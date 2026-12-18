@@ -85,7 +85,7 @@ public final class MenuPanelUi {
         view.setGravity(Gravity.CENTER_VERTICAL);view.setSingleLine(true);view.setEllipsize(TextUtils.TruncateAt.END);view.setDuplicateParentStateEnabled(true);
         if(media!=null)media.font(view,face);return view;
     }
-    private GradientDrawable shape(LuaValue f,int fill){GradientDrawable d=new GradientDrawable();d.setColor(fill);d.setCornerRadius(dp(number(f,"corner_radius",6)));int stroke=number(f,"stroke_width",0);if(stroke>0)d.setStroke(dp(stroke),color(f,"stroke_color",0));return d;}
+    private GradientDrawable shape(LuaValue f,int fill){GradientDrawable d=new GradientDrawable();d.setColor(fill);float[] radii=Style.readCornerRadii(f.get("corner_radii"),context.getResources().getDisplayMetrics().density);if(radii==null)d.setCornerRadius(dp(number(f,"corner_radius",6)));else d.setCornerRadii(radii);int stroke=number(f,"stroke_width",0);if(stroke>0)d.setStroke(dp(stroke),color(f,"stroke_color",0));return d;}
     private void background(View target,LuaValue f){
         LuaValue value=f.istable()?f.get("background"):LuaValue.NIL;
         target.setBackground(shape(f,value.type()==LuaValue.TNUMBER?value.toint():0));
@@ -126,8 +126,11 @@ public final class MenuPanelUi {
         return icon(image,image,color,size);
     }
     private TextView icon(String image,String fallback,int color,int size){
+        return icon(image,fallback,fallback,color,size);
+    }
+    private TextView icon(String image,String fallback,String fallbackText,int color,int size){
         TextView view=text("",LuaValue.NIL,size,color);view.setGravity(Gravity.CENTER);view.setContentDescription(null);
-        SpannableString span=new SpannableString(" ");span.setSpan(new ImageSpan(new MenuIconDrawable(fallback,color,dp(size)),DynamicDrawableSpan.ALIGN_CENTER),0,1,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);view.setText(span);
+        SpannableString span=new SpannableString(" ");span.setSpan(new ImageSpan(new MenuIconDrawable(fallback,fallbackText,color,dp(size)),DynamicDrawableSpan.ALIGN_CENTER),0,1,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);view.setText(span);
         if(media!=null)media.icon(view,image,color,dp(size));return view;
     }
     public View header(boolean choosing,Runnable back,Runnable configure){
@@ -147,7 +150,7 @@ public final class MenuPanelUi {
     }
     public View entry(String label,String current,String image,Runnable click){
         LuaValue f=face("entry");LinearLayout tile=column();tile.setGravity(Gravity.CENTER);tile.setPadding(dp(3),dp(3),dp(3),dp(3));
-        tile.addView(icon(image,ink(f),22),new LinearLayout.LayoutParams(-1,dp(24)));
+        tile.addView(icon(image,image,label,ink(f),22),new LinearLayout.LayoutParams(-1,dp(24)));
         TextView title=text(label,f,number(f,"text_size",12),ink(f));title.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams tp=new LinearLayout.LayoutParams(-1,-2);tp.topMargin=dp(2);tile.addView(title,tp);
         TextView value=text(current,f,number(f,"secondary_text_size",11),muted(f));value.setGravity(Gravity.CENTER);
@@ -199,31 +202,30 @@ public final class MenuPanelUi {
             return BitmapFactory.decodeFile(file.getAbsolutePath(),options);
         }catch(RuntimeException error){return null;}
     }
-    public void options(LinearLayout parent,String[][] states,Runnable[] clicks,int height,int spacing){
-        int index=0;
-        for(int count:MenuStyle.switchRowSizes(states.length)){
-            LinearLayout row=line();
-            LinearLayout.LayoutParams rowLp=new LinearLayout.LayoutParams(-1,height);rowLp.bottomMargin=spacing;parent.addView(row,rowLp);
-            for(int i=0;i<count;i++,index++){
-                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-1,1);lp.setMargins(dp(3),0,dp(3),0);
-                if(clicks!=null)row.addView(option(states[index][0],states[index][1],clicks[index]),lp);
-                else{
-                    String current=states[index][0],next=states[index][1];
-                    class Preview implements Runnable {
-                        boolean alternate;View view;
-                        View create(){return option(alternate?next:current,alternate?current:next,this);}
-                        public void run(){if(next.isEmpty())return;alternate=!alternate;int position=row.indexOfChild(view);row.removeViewAt(position);view=create();row.addView(view,position,lp);}
-                    }
-                    Preview preview=new Preview();preview.view=preview.create();row.addView(preview.view,lp);
-                }
+    public View schemaSwitch(String current, String next, Runnable click) {
+        return tile(current, current, "state:" + current, face("key"), current, next, click);
+    }
+
+    public View switchGroup(Runnable open) {
+        return tile("方案开关", "方案开关", face("key"), open);
+    }
+
+    public void grid(LinearLayout parent, java.util.List<View> tiles) {
+        int columns = Math.max(1, Math.min(8, menu.get("column_count").optint(4)));
+        int spacing = dp(Math.max(0, Math.min(32, menu.get("spacing").optint(4))));
+        int height = dp(Math.max(44, Math.min(160, menu.get("item_height").optint(48))));
+        for (int start = 0; start < tiles.size(); start += columns) {
+            LinearLayout row = line();
+            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, height);
+            rowParams.bottomMargin = spacing;
+            parent.addView(row, rowParams);
+            for (int col = 0; col < columns; col++) {
+                int index = start + col;
+                LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(0, -1, 1);
+                cell.setMargins(spacing / 2, 0, spacing / 2, 0);
+                row.addView(index < tiles.size() ? tiles.get(index) : new View(context), cell);
             }
         }
-    }
-    public View option(String current,String next,Runnable click){
-        LuaValue f=face("switch");LinearLayout tile=line();tile.setGravity(Gravity.CENTER);tile.setPadding(dp(4),dp(3),dp(4),dp(3));
-        tile.addView(icon(current,"state:"+current,ink(f),18),new LinearLayout.LayoutParams(dp(20),dp(22)));
-        TextView label=text(current,f,number(f,"text_size",14),ink(f));label.setGravity(Gravity.CENTER);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.leftMargin=dp(4);lp.weight=1;tile.addView(label,lp);
-        View target=activate(tile,f,click);target.setContentDescription("方案开关，当前："+current+(next.isEmpty()?"":"，点击切换为："+next));return target;
     }
     public View tile(String label,String image,LuaValue buttonFace,Runnable click){
         return tile(label,image,image,buttonFace,"","",click);
@@ -239,7 +241,7 @@ public final class MenuPanelUi {
                 super.onMeasure(widthSpec,heightSpec);
             }
         };allowShadows(tile);tile.setOrientation(LinearLayout.VERTICAL);tile.setGravity(Gravity.CENTER);tile.setPadding(dp(3),dp(3),dp(3),dp(3));
-        TextView picture=icon(image,fallback,ink(f),iconSize);picture.setDuplicateParentStateEnabled(true);
+        TextView picture=icon(image,fallback,label,ink(f),iconSize);picture.setDuplicateParentStateEnabled(true);
         tile.addView(picture,new LinearLayout.LayoutParams(dp(plateWidth),dp(iconHeight)));
         if(menu.get("show_labels").optboolean(true)){
             TextView caption=text(label,f,number(f,"text_size",12),ink(f));caption.setGravity(Gravity.CENTER);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(3);tile.addView(caption,lp);
