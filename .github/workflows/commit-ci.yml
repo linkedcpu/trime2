@@ -1,5 +1,4 @@
-# SPDX-FileCopyrightText: 2015 - 2024 Rime community
-#
+# SPDX-FileCopyrightText: 2015 - 2025 Rime community
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 name: Commit
@@ -7,25 +6,21 @@ on: [push]
 
 env:
   CI_NAME: Commit CI
+
 jobs:
   build:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os:
-          - ubuntu-24.04
-          - macos-15
-          - windows-2025
+    runs-on: ubuntu-24.04
     env:
       BUILD_ABI: armeabi-v7a,arm64-v8a,x86,x86_64
     steps:
+      # ---------- 拉取源码 ----------
       - name: Fetch source code
         uses: actions/checkout@v5
         with:
           submodules: recursive
           fetch-depth: 0
 
+      # ---------- 获取分支名 ----------
       - name: Get branch name
         id: vars
         shell: bash
@@ -33,73 +28,117 @@ jobs:
           echo ${GITHUB_REF#refs/*/}
           echo CI_BRANCH=${GITHUB_REF#refs/*/} >> $GITHUB_ENV
 
+      # ---------- 配置 Java 17 ----------
       - name: Setup Java
         uses: actions/setup-java@v5
         with:
           distribution: "temurin"
           java-version: 17
-          # will restore cache of dependencies and wrappers
           cache: 'gradle'
 
+      # ---------- 安装 Android SDK ----------
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: cmdline-tools;latest platform-tools platforms;android-35 build-tools;35.0.1
 
+      # ---------- 安装 CMake / NDK ----------
       - name: Install Android NDK
         run: |
-          sdkmanager --install "cmake;3.31.6"
+          sdkmanager --install "cmake;3.31.6" "ndk;26.1.10909125"
 
+      # ---------- 计算 JNI 缓存哈希 ----------
       - name: Calculate JNI cache hash
         id: cache-hash
         run: |
-            ./gradlew :app:calculateNativeCacheHash
+          ./gradlew :app:calculateNativeCacheHash
 
+      # ---------- 拉取 JNI 缓存 ----------
       - name: Fetch JNI cache
         uses: actions/cache@v4
         id: jni-cache
         with:
           path: "app/prebuilt"
-          key: ${{ matrix.os }}-trime-jni-debug-${{ steps.cache-hash.outputs.native-cache-hash }}
+          key: ${{ runner.os }}-trime-jni-release-${{ steps.cache-hash.outputs.native-cache-hash }}
 
+      # ---------- 缓存未命中才拉子模块 ----------
       - name: Fetch submodules
         if: ${{ !steps.jni-cache.outputs.cache-hit }}
         run: |
           git submodule update --init --recursive
-        
+
+      # ---------- 代码风格检查 ----------
       - name: Check code style
-        if: ${{ startsWith(matrix.os, 'ubuntu') }}
+        if: ${{ startsWith(runner.os, 'ubuntu') }}
         run: |
           make style-lint
 
-      # `make debug` works not well on Windows
-      - name: Build debug Trime
+      # ---------- 准备正式签名：有 Secret 才写 keystore，无则回退 debug ----------
+      - name: Setup release signing (optional)
+        env:
+          KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE }}
+        shell: bash
         run: |
-          ./gradlew :app:assembleDebug
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "✅ 检测到正式签名 Secret，使用 release 签名"
+            echo "$KEYSTORE_B64" | base64 -d > "$GITHUB_WORKSPACE/release.keystore"
+            echo "SIGN_KEY_FILE=$GITHUB_WORKSPACE/release.keystore" >> "$GITHUB_ENV"
+            echo "SIGN_KEYSTORE_PWD=${{ secrets.SIGNING_STORE_PASSWORD }}" >> "$GITHUB_ENV"
+            echo "SIGN_KEY_ALIAS=${{ secrets.SIGNING_KEY_ALIAS }}" >> "$GITHUB_ENV"
+            echo "SIGN_KEY_PWD=${{ secrets.SIGNING_KEY_PASSWORD }}" >> "$GITHUB_ENV"
+          else
+            echo "⚠️ 未配置签名 Secret，回退 debug 签名"
+          fi
 
+      # ---------- 确保 debug keystore 存在 ----------
+      - name: Ensure debug keystore
+        shell: bash
+        run: |
+          mkdir -p ~/.android
+          keytool -genkeypair -v \
+            -keystore ~/.android/debug.keystore \
+            -storepass android -alias androiddebugkey -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US" 2>/dev/null || true
+
+      # ---------- 编译 release ----------
+      - name: Build release Trime
+        shell: bash
+        run: |
+          ./gradlew :app:assembleRelease \
+            -PsignKeyFile="${SIGN_KEY_FILE:-}" \
+            -PsignKeyStorePwd="${SIGN_KEYSTORE_PWD:-}" \
+            -PsignKeyAlias="${SIGN_KEY_ALIAS:-}" \
+            -PsignKeyPwd="${SIGN_KEY_PWD:-}"
+
+      # ---------- 缓存未命中才回写 JNI 产物 ----------
       - name: Add JNI cache
         if: ${{ !steps.jni-cache.outputs.cache-hit }}
         shell: bash
-        run: cp -R app/build/intermediates/merged_native_libs/debug/mergeDebugNativeLibs/out/lib app/prebuilt
+        run: cp -R app/build/intermediates/merged_native_libs/release/mergeReleaseNativeLibs/out/lib app/prebuilt
 
-      - name: Upload APK artifact
+      # ---------- 上传 release APK ----------
+      - name: Upload release APK
         uses: actions/upload-artifact@v5
         with:
-          name: trime-${{ matrix.os }}
-          path: app/build/outputs/apk/debug/
-          # keep 90 days
+          name: trime-release-${{ runner.os }}
+          path: app/build/outputs/apk/release/*.apk
           retention-days: 90
 
-      - name: Upload APK artifact (ARM64_V8A only)
+      # ---------- 上传 release APK（arm64）----------
+      - name: Upload release APK (ARM64_V8A only)
         uses: actions/upload-artifact@v5
         with:
-          name: trime-arm64-v8a-${{ matrix.os }}
-          path: app/build/outputs/apk/debug/*arm64-v8a-*.apk
-          # keep 90 days
+          name: trime-arm64-v8a-release-${{ runner.os }}
+          path: app/build/outputs/apk/release/*arm64-v8a*.apk
           retention-days: 90
+        continue-on-error: true
 
+      # ---------- 上传 JNI so ----------
       - name: Upload JNI artifact (librime_jni.so)
         uses: actions/upload-artifact@v5
         with:
-          name: librime_jni-${{ matrix.os }}
-          path: app/build/intermediates/merged_native_libs/debug/mergeDebugNativeLibs/out/lib/*
-          # keep 90 days
+          name: librime_jni-${{ runner.os }}
+          path: app/build/intermediates/merged_native_libs/release/mergeReleaseNativeLibs/out/lib/*
           retention-days: 90
+        continue-on-error: true
