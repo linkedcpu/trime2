@@ -73,24 +73,22 @@ jobs:
         run: |
           make style-lint
 
-      # ---------- ✅ 修复：AndroidX + 编码 + 内存 ----------
-      - name: Enable AndroidX & Fix Locale Encoding
-        shell: bash
+      # ---------- 强制启用 AndroidX (修复历史报错) ----------
+      - name: Enable AndroidX
         run: |
-          echo "android.useAndroidX=true" >> gradle.properties
-          echo "android.enableJetifier=true" >> gradle.properties
-          # 强制 UTF-8，防止资源文件名（如 .png）编码转换崩溃
-          echo "org.gradle.jvmargs=-Xmx5120m -Dfile.encoding=UTF-8 -Duser.language=en -Duser.country=US" >> gradle.properties
+          mkdir -p ~/.gradle
+          cat >> gradle.properties <<EOF
+          android.useAndroidX=true
+          android.enableJetifier=true
+          org.gradle.jvmargs=-Xmx5120m -Dfile.encoding=UTF-8
+          EOF
 
-      # ---------- ✅ 修复：系统 Locale ----------
+      # ---------- 修复 Locale (修复 .png 编码报错) ----------
       - name: Set system locale to UTF-8
-        shell: bash
         run: |
           sudo apt-get update -qq && sudo apt-get install -y locales
           sudo locale-gen en_US.UTF-8
           sudo update-locale LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
-          export LANG=en_US.UTF-8
-          export LC_ALL=en_US.UTF-8
           echo "LANG=en_US.UTF-8" >> $GITHUB_ENV
           echo "LC_ALL=en_US.UTF-8" >> $GITHUB_ENV
 
@@ -122,7 +120,7 @@ jobs:
             -keyalg RSA -keysize 2048 -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US" 2>/dev/null || true
 
-      # ---------- 编译 release ----------
+      # ---------- 编译 release (限制并行防 OOM) ----------
       - name: Build release Trime
         shell: bash
         run: |
@@ -134,17 +132,31 @@ jobs:
             --max-workers=2 \
             --stacktrace
 
-      # ---------- 回写 JNI 缓存（使用 stripped_native_libs） ----------
+      # ---------- 回写 JNI 缓存 (路径兜底，不阻断 CI) ----------
       - name: Add JNI cache
         if: ${{ !steps.jni-cache.outputs.cache-hit }}
         shell: bash
         run: |
           mkdir -p app/prebuilt
-          cp -R \
-            app/build/intermediates/stripped_native_libs/release/out/lib \
-            app/prebuilt/
+          # AGP 常见路径优先级：merged_native_libs -> stripped_native_libs
+          SRC_PATH=""
+          if [ -d "app/build/intermediates/merged_native_libs/release/mergeReleaseNativeLibs/out/lib" ]; then
+            SRC_PATH="app/build/intermediates/merged_native_libs/release/mergeReleaseNativeLibs/out/lib"
+          elif [ -d "app/build/intermediates/merged_native_libs/release/out/lib" ]; then
+            SRC_PATH="app/build/intermediates/merged_native_libs/release/out/lib"
+          elif [ -d "app/build/intermediates/stripped_native_libs/release/out/lib" ]; then
+            SRC_PATH="app/build/intermediates/stripped_native_libs/release/out/lib"
+          fi
+          
+          if [ -n "$SRC_PATH" ]; then
+            echo "✅ 找到 JNI 路径: $SRC_PATH"
+            cp -R $SRC_PATH app/prebuilt/
+          else
+            echo "⚠️ 未找到 JNI 产物路径，跳过回写缓存（编译已成功，不阻断）"
+            ls app/build/intermediates/ 2>/dev/null || true
+          fi
 
-      # ---------- 上传 APK ----------
+      # ---------- 上传 release APK ----------
       - name: Upload release APK
         uses: actions/upload-artifact@v5
         with:
@@ -152,7 +164,8 @@ jobs:
           path: app/build/outputs/apk/release/*.apk
           retention-days: 90
 
-      - name: Upload release APK (ARM64)
+      # ---------- 上传 release APK（arm64） ----------
+      - name: Upload release APK (ARM64_V8A only)
         uses: actions/upload-artifact@v5
         with:
           name: trime-arm64-v8a-release-${{ runner.os }}
@@ -160,11 +173,13 @@ jobs:
           retention-days: 90
         continue-on-error: true
 
-      # ---------- 上传 JNI ----------
-      - name: Upload JNI artifact
+      # ---------- 上传 JNI so (兜底，不阻断) ----------
+      - name: Upload JNI artifact (librime_jni.so)
         uses: actions/upload-artifact@v5
         with:
           name: librime_jni-${{ runner.os }}
-          path: app/build/intermediates/stripped_native_libs/release/out/lib/*
+          path: |
+            app/build/intermediates/merged_native_libs/release/**/out/lib/*
+            app/build/intermediates/stripped_native_libs/release/out/lib/*
           retention-days: 90
         continue-on-error: true
