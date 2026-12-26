@@ -36,28 +36,6 @@ jobs:
           java-version: 17
           cache: 'gradle'
 
-      # ---------- 强制 AndroidX + 增大 JVM 内存（关键） ----------
-      - name: Configure Gradle (AndroidX + Memory)
-        shell: bash
-        run: |
-          mkdir -p ~/.gradle
-          cat >> gradle.properties <<'EOF'
-          android.useAndroidX=true
-          android.enableJetifier=true
-
-          # ---- Gradle JVM 内存（CI 16G，给 4G 安全） ----
-          org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=512m -XX:+HeapDumpOnOutOfMemoryError
-          org.gradle.daemon=true
-          org.gradle.parallel=true
-          org.gradle.caching=true
-          org.gradle.daemon.performance.disable-logging=true
-
-          # ---- KSP / Kotlin 编译内存 ----
-          kotlin.daemon.jvmargs=-Xmx2048m
-          ksp.incremental=true
-          ksp.useKSP2=false
-          EOF
-
       # ---------- 安装 Android SDK ----------
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
@@ -95,6 +73,27 @@ jobs:
         run: |
           make style-lint
 
+      # ---------- ✅ 修复：AndroidX + 编码 + 内存 ----------
+      - name: Enable AndroidX & Fix Locale Encoding
+        shell: bash
+        run: |
+          echo "android.useAndroidX=true" >> gradle.properties
+          echo "android.enableJetifier=true" >> gradle.properties
+          # 强制 UTF-8，防止资源文件名（如 .png）编码转换崩溃
+          echo "org.gradle.jvmargs=-Xmx5120m -Dfile.encoding=UTF-8 -Duser.language=en -Duser.country=US" >> gradle.properties
+
+      # ---------- ✅ 修复：系统 Locale ----------
+      - name: Set system locale to UTF-8
+        shell: bash
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y locales
+          sudo locale-gen en_US.UTF-8
+          sudo update-locale LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
+          export LANG=en_US.UTF-8
+          export LC_ALL=en_US.UTF-8
+          echo "LANG=en_US.UTF-8" >> $GITHUB_ENV
+          echo "LC_ALL=en_US.UTF-8" >> $GITHUB_ENV
+
       # ---------- 准备正式签名 ----------
       - name: Setup release signing (optional)
         env:
@@ -123,7 +122,7 @@ jobs:
             -keyalg RSA -keysize 2048 -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US" 2>/dev/null || true
 
-      # ---------- 编译 release（限制并行，防 OOM） ----------
+      # ---------- 编译 release ----------
       - name: Build release Trime
         shell: bash
         run: |
@@ -135,7 +134,7 @@ jobs:
             --max-workers=2 \
             --stacktrace
 
-      # ---------- 回写 JNI 缓存（修复路径） ----------
+      # ---------- 回写 JNI 缓存（使用 stripped_native_libs） ----------
       - name: Add JNI cache
         if: ${{ !steps.jni-cache.outputs.cache-hit }}
         shell: bash
