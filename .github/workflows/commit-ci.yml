@@ -36,14 +36,26 @@ jobs:
           java-version: 17
           cache: 'gradle'
 
-      # ---------- 强制启用 AndroidX（关键修复） ----------
-      - name: Enable AndroidX
+      # ---------- 强制 AndroidX + 增大 JVM 内存（关键） ----------
+      - name: Configure Gradle (AndroidX + Memory)
         shell: bash
         run: |
           mkdir -p ~/.gradle
-          cat >> gradle.properties <<EOF
+          cat >> gradle.properties <<'EOF'
           android.useAndroidX=true
           android.enableJetifier=true
+
+          # ---- Gradle JVM 内存（CI 16G，给 4G 安全） ----
+          org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=512m -XX:+HeapDumpOnOutOfMemoryError
+          org.gradle.daemon=true
+          org.gradle.parallel=true
+          org.gradle.caching=true
+          org.gradle.daemon.performance.disable-logging=true
+
+          # ---- KSP / Kotlin 编译内存 ----
+          kotlin.daemon.jvmargs=-Xmx2048m
+          ksp.incremental=true
+          ksp.useKSP2=false
           EOF
 
       # ---------- 安装 Android SDK ----------
@@ -90,17 +102,17 @@ jobs:
         shell: bash
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
-            echo "✅ 检测到正式签名 Secret，使用 release 签名"
+            echo "✅ 使用正式签名"
             echo "$KEYSTORE_B64" | base64 -d > "$GITHUB_WORKSPACE/release.keystore"
             echo "SIGN_KEY_FILE=$GITHUB_WORKSPACE/release.keystore" >> "$GITHUB_ENV"
             echo "SIGN_KEYSTORE_PWD=${{ secrets.SIGNING_STORE_PASSWORD }}" >> "$GITHUB_ENV"
             echo "SIGN_KEY_ALIAS=${{ secrets.SIGNING_KEY_ALIAS }}" >> "$GITHUB_ENV"
             echo "SIGN_KEY_PWD=${{ secrets.SIGNING_KEY_PASSWORD }}" >> "$GITHUB_ENV"
           else
-            echo "⚠️ 未配置签名 Secret，回退 debug 签名"
+            echo "⚠️ 回退 debug 签名"
           fi
 
-      # ---------- 确保 debug keystore 存在 ----------
+      # ---------- 确保 debug keystore ----------
       - name: Ensure debug keystore
         shell: bash
         run: |
@@ -111,7 +123,7 @@ jobs:
             -keyalg RSA -keysize 2048 -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US" 2>/dev/null || true
 
-      # ---------- 编译 release ----------
+      # ---------- 编译 release（限制并行，防 OOM） ----------
       - name: Build release Trime
         shell: bash
         run: |
@@ -120,9 +132,10 @@ jobs:
             -PsignKeyStorePwd="${SIGN_KEYSTORE_PWD:-}" \
             -PsignKeyAlias="${SIGN_KEY_ALIAS:-}" \
             -PsignKeyPwd="${SIGN_KEY_PWD:-}" \
+            --max-workers=2 \
             --stacktrace
 
-      # ---------- 缓存未命中才回写 JNI 产物（修复路径） ----------
+      # ---------- 回写 JNI 缓存（修复路径） ----------
       - name: Add JNI cache
         if: ${{ !steps.jni-cache.outputs.cache-hit }}
         shell: bash
@@ -132,7 +145,7 @@ jobs:
             app/build/intermediates/stripped_native_libs/release/out/lib \
             app/prebuilt/
 
-      # ---------- 上传 release APK ----------
+      # ---------- 上传 APK ----------
       - name: Upload release APK
         uses: actions/upload-artifact@v5
         with:
@@ -140,8 +153,7 @@ jobs:
           path: app/build/outputs/apk/release/*.apk
           retention-days: 90
 
-      # ---------- 上传 release APK（arm64） ----------
-      - name: Upload release APK (ARM64_V8A only)
+      - name: Upload release APK (ARM64)
         uses: actions/upload-artifact@v5
         with:
           name: trime-arm64-v8a-release-${{ runner.os }}
@@ -149,8 +161,8 @@ jobs:
           retention-days: 90
         continue-on-error: true
 
-      # ---------- 上传 JNI so ----------
-      - name: Upload JNI artifact (librime_jni.so)
+      # ---------- 上传 JNI ----------
+      - name: Upload JNI artifact
         uses: actions/upload-artifact@v5
         with:
           name: librime_jni-${{ runner.os }}
