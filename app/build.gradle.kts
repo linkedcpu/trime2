@@ -23,13 +23,13 @@ plugins {
 android {
     namespace = "com.osfans.trime"
     compileSdk = 35
-    buildToolsVersion = "35.0.0"
+    buildToolsVersion = "35.0.1"
 // 1. 定义签名配置
     signingConfigs {
         // 使用 findProperty 避免属性缺失时直接崩溃
         val keyPath = project.findProperty("signKeyFile") as? String
 
-        if (!keyPath.isNullOrBlank()) {
+        if (!keyPath.isNullOrBlank() && file(keyPath).exists()) {
             create("myCustomConfig") {
                 storeFile = file(keyPath) // 关键：必须用 file() 包裹路径
                 storePassword = project.findProperty("signKeyStorePwd") as? String
@@ -54,10 +54,10 @@ android {
 
         // --- 新增：注入 APP_KEY ---
         // 从文件中获取，如果文件或 Key 不存在，提供一个默认空字符串，防止编译报错
-        var appKey = project.findProperty("API_KEY") as String
-        buildConfigField("String", "API_KEY", appKey)
-        var appId = project.findProperty("API_ID") as String
-        buildConfigField("String", "API_ID", appId)
+        val appKey = project.findProperty("API_KEY") as? String ?: ""
+        val appId  = project.findProperty("API_ID")  as? String ?: ""
+        buildConfigField("String", "API_KEY", "\"${appKey}\"")
+        buildConfigField("String", "API_ID",  "\"${appId}\"")
         // -------------------------
     }
 
@@ -75,12 +75,12 @@ android {
                 "proguard-rules.pro",
             )
             // 2. 引用它
-            signingConfig = signingConfigs.getByName("myCustomConfig")
+            signingConfig = signingConfigs.findByName("myCustomConfig")?: signingConfigs.getByName("debug")
             resValue("string", "trime_app_name", "@string/app_name_release")
         }
         debug {
             // 2. 引用它
-            signingConfig = signingConfigs.getByName("myCustomConfig")
+            signingConfig = signingConfigs.getByName("debug")
             resValue("string", "trime_app_name", "@string/app_name_debug")
         }
         all {
@@ -218,6 +218,7 @@ dependencies {
     //}
     implementation("com.squareup.okhttp3:okhttp:4.9.1")
     implementation("com.google.code.gson:gson:2.8.6")
+    implementation("com.caverock:androidsvg-aar:1.4")
     // Testing
     //testImplementation(libs.junit)
     //testImplementation(libs.kotest.runner.junit5)
