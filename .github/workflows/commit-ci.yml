@@ -36,6 +36,16 @@ jobs:
           java-version: 17
           cache: 'gradle'
 
+      # ---------- 强制启用 AndroidX（关键修复） ----------
+      - name: Enable AndroidX
+        shell: bash
+        run: |
+          mkdir -p ~/.gradle
+          cat >> gradle.properties <<EOF
+          android.useAndroidX=true
+          android.enableJetifier=true
+          EOF
+
       # ---------- 安装 Android SDK ----------
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
@@ -73,7 +83,7 @@ jobs:
         run: |
           make style-lint
 
-      # ---------- 准备正式签名：有 Secret 才写 keystore，无则回退 debug ----------
+      # ---------- 准备正式签名 ----------
       - name: Setup release signing (optional)
         env:
           KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE }}
@@ -109,13 +119,18 @@ jobs:
             -PsignKeyFile="${SIGN_KEY_FILE:-}" \
             -PsignKeyStorePwd="${SIGN_KEYSTORE_PWD:-}" \
             -PsignKeyAlias="${SIGN_KEY_ALIAS:-}" \
-            -PsignKeyPwd="${SIGN_KEY_PWD:-}"
+            -PsignKeyPwd="${SIGN_KEY_PWD:-}" \
+            --stacktrace
 
-      # ---------- 缓存未命中才回写 JNI 产物 ----------
+      # ---------- 缓存未命中才回写 JNI 产物（修复路径） ----------
       - name: Add JNI cache
         if: ${{ !steps.jni-cache.outputs.cache-hit }}
         shell: bash
-        run: cp -R app/build/intermediates/merged_native_libs/release/mergeReleaseNativeLibs/out/lib app/prebuilt
+        run: |
+          mkdir -p app/prebuilt
+          cp -R \
+            app/build/intermediates/stripped_native_libs/release/out/lib \
+            app/prebuilt/
 
       # ---------- 上传 release APK ----------
       - name: Upload release APK
@@ -125,7 +140,7 @@ jobs:
           path: app/build/outputs/apk/release/*.apk
           retention-days: 90
 
-      # ---------- 上传 release APK（arm64）----------
+      # ---------- 上传 release APK（arm64） ----------
       - name: Upload release APK (ARM64_V8A only)
         uses: actions/upload-artifact@v5
         with:
@@ -139,6 +154,6 @@ jobs:
         uses: actions/upload-artifact@v5
         with:
           name: librime_jni-${{ runner.os }}
-          path: app/build/intermediates/merged_native_libs/release/mergeReleaseNativeLibs/out/lib/*
+          path: app/build/intermediates/stripped_native_libs/release/out/lib/*
           retention-days: 90
         continue-on-error: true
